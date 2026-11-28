@@ -111,7 +111,9 @@ final class HTTP2EngineInteropTests: XCTestCase {
     /// implementation. It offers no CA-trust option, so the client-facing leg is
     /// cleartext h2 (the engine layer is TLS-agnostic); the origin leg stays TLS.
     func testH2LoadDrivesTheRelayPair() throws {
-        let tool = try XCTUnwrap(Self.locateTool("h2load"), "h2load not installed (brew install nghttp2)")
+        guard let tool = Self.locateTool("h2load") else {
+            throw XCTSkip("h2load not installed (brew install nghttp2)")
+        }
         let fixture = try makeFixture(clientALPN: [], cleartextClientLeg: true)
         defer { fixture.stop() }
 
@@ -134,7 +136,9 @@ final class HTTP2EngineInteropTests: XCTestCase {
     /// `nghttpd` — the nghttp2 origin server — sits behind the engine pair as an
     /// external origin implementation, instead of the in-suite fixture.
     func testNghttpdOriginRoundTripsThroughTheRelayPair() throws {
-        let tool = try XCTUnwrap(Self.locateTool("nghttpd"), "nghttpd not installed (brew install nghttp2)")
+        guard let tool = Self.locateTool("nghttpd") else {
+            throw XCTSkip("nghttpd not installed (brew install nghttp2)")
+        }
         let authority = try CertificateAuthority(commonName: "ProxyKit Engine Origin CA")
         let leaf = try authority.makeLeafCertificate(forHost: "127.0.0.1")
         let keyURL = FileManager.default.temporaryDirectory
