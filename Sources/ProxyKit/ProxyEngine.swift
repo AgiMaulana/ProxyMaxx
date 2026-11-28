@@ -637,7 +637,8 @@ public final class ProxyEngine: @unchecked Sendable {
     }
 
     /// The decode relay (#82): `NIOHTTP2Handler` on each leg observes its peer's
-    /// protocol state, and the taps record every stream as its own flow.
+    /// protocol state, and the relays in between carry stream frames while feeding the
+    /// capture through their observation hooks.
     private func startHTTP2DecodeRelay(
         channel: Channel,
         sniffer: ClientHelloSniffer,
@@ -653,7 +654,11 @@ public final class ProxyEngine: @unchecked Sendable {
             clientAddress: HTTPForwardHandler.clientAddress(channel),
             onEmit: { [weak self] flow in self?.emitFlow(flow) }
         )
-        let originTap = HTTP2FrameTap(leg: .originToClient, capture: capture)
+        let originTap = HTTP2FrameRelay(
+            onFrame: { [capture] frame in capture.observeOriginFrame(frame) },
+            onEnded: { [capture] in capture.connectionEnded("h2 connection closed before every stream completed") },
+            onError: { [capture] error in capture.connectionEnded("h2 connection error: \(error)") }
+        )
         return probeUpstreamALPN(target: target) { upstream in
             upstream.pipeline.addHandler(NIOHTTP2Handler(mode: .client), name: HandlerName.http2)
                 .flatMap { upstream.pipeline.addHandler(originTap, name: HandlerName.relay) }
@@ -776,13 +781,13 @@ public final class ProxyEngine: @unchecked Sendable {
 
     /// Wire the decode relay (#82): `NIOHTTP2Handler` sits directly behind the MITM
     /// TLS on the client leg and behind the upstream TLS on the origin leg, each owning
-    /// its connection's preface, SETTINGS, and HPACK tables; the taps in between relay
-    /// stream frames and feed the capture.
+    /// its connection's preface, SETTINGS, and HPACK tables; the relays in between
+    /// carry stream frames and feed the capture.
     private func wireHTTP2DecodeRelay(
         channel: Channel,
         sniffer: ClientHelloSniffer,
         probe: Channel,
-        originTap: HTTP2FrameTap,
+        originTap: HTTP2FrameRelay,
         capture: HTTP2StreamCapture,
         target: (host: String, port: Int)
     ) -> EventLoopFuture<Void> {
@@ -799,7 +804,11 @@ public final class ProxyEngine: @unchecked Sendable {
         }()
 
         return h2Context.flatMap { context -> EventLoopFuture<Void> in
-            let clientTap = HTTP2FrameTap(leg: .clientToOrigin, capture: capture)
+            let clientTap = HTTP2FrameRelay(
+                onFrame: { [capture] frame in capture.observeClientFrame(frame) },
+                onEnded: { [capture] in capture.connectionEnded("h2 connection closed before every stream completed") },
+                onError: { [capture] error in capture.connectionEnded("h2 connection error: \(error)") }
+            )
             // The observer sits between the SSL handler and the decode stack only until
             // the handshake reports back. A client that offered h2 but negotiated
             // anything else would push HTTP/1.1 into an h2-only connection, so it is

@@ -4,92 +4,14 @@ import NIOHTTP2
 import NIOHPACK
 import FlowKit
 
-/// Relays HTTP/2 frames between the two decrypted legs of an intercepted tunnel and
-/// records each stream as a Flow (#82).
-///
-/// One tap sits above each leg's `NIOHTTP2Handler`: frames decoded on one leg are
-/// observed by the capture and re-encoded on the other. The HPACK dynamic tables stay
-/// per connection — `NIOHTTP2Handler` decodes and re-encodes every header block, so raw
-/// header bytes never cross the middle (#85's highest-risk item is delegated to the
-/// library). Connection-management frames are consumed by each leg's own handler and
-/// deliberately not relayed: the two connections negotiate SETTINGS and flow control
-/// independently, and `NIOHTTP2Handler` buffers outbound DATA against each peer's
-/// windows, so the middle answers `WINDOW_UPDATE` on both sides on its own behalf.
-///
-/// A stream the origin refuses (`SETTINGS_MAX_CONCURRENT_STREAMS`) comes back as
-/// `RST_STREAM`, which is relayed and marks that flow failed; the client retries on a
-/// fresh connection as it would with any refusing server.
-final class HTTP2FrameTap: ChannelInboundHandler {
-    typealias InboundIn = HTTP2Frame
-
-    /// Which leg this tap watches; determines the capture direction.
-    enum Leg {
-        case clientToOrigin
-        case originToClient
-    }
-
-    private let leg: Leg
-    private let capture: HTTP2StreamCapture
-    private let lock = NSLock()
-    private var peerChannel: Channel?
-
-    /// The opposite leg, written with the frames this tap relays.
-    var peer: Channel? {
-        get {
-            lock.lock(); defer { lock.unlock() }
-            return peerChannel
-        }
-        set {
-            lock.lock()
-            peerChannel = newValue
-            lock.unlock()
-        }
-    }
-
-    init(leg: Leg, capture: HTTP2StreamCapture) {
-        self.leg = leg
-        self.capture = capture
-    }
-
-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        let frame = unwrapInboundIn(data)
-        switch leg {
-        case .clientToOrigin: capture.observeClientFrame(frame)
-        case .originToClient: capture.observeOriginFrame(frame)
-        }
-        if Self.isRelayable(frame.payload), let peer = peerChannel {
-            peer.writeAndFlush(NIOAny(frame), promise: nil)
-        }
-    }
-
-    func errorCaught(context: ChannelHandlerContext, error: Error) {
-        capture.connectionEnded("h2 connection error: \(error)")
-        peer?.close(promise: nil)
-        context.close(promise: nil)
-    }
-
-    func channelInactive(context: ChannelHandlerContext) {
-        capture.connectionEnded("h2 connection closed before every stream completed")
-        peer?.close(promise: nil)
-    }
-
-    /// Frames that belong to a stream (or tear one down) cross the middle; everything
-    /// connection-level stays between each leg and its own peer.
-    private static func isRelayable(_ payload: HTTP2Frame.FramePayload) -> Bool {
-        switch payload {
-        case .headers, .data, .rstStream, .goAway: return true
-        default: return false
-        }
-    }
-}
-
 /// Per-connection capture state: one `FlowRecorder` per stream, keyed by stream ID.
 ///
 /// Frames from different streams interleave on one connection, so the key — not the
 /// arrival order — decides which flow a frame belongs to, and each stream keeps its own
-/// request/response sequencing. Header blocks arrive HPACK-decoded; the pseudo-headers
-/// become the request/response fields here, and bodies are capped by the same
-/// configuration the HTTP/1.1 capture uses.
+/// request/response sequencing. Header blocks arrive HPACK-decoded (`HTTP2FrameRelay`'s
+/// `onFrame` hook hands them over); the pseudo-headers become the request/response
+/// fields here, and bodies are capped by the same configuration the HTTP/1.1 capture
+/// uses.
 final class HTTP2StreamCapture {
     private struct Stream {
         let recorder: FlowRecorder
