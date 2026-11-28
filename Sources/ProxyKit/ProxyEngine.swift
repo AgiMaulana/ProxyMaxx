@@ -25,6 +25,8 @@ public final class ProxyEngine: @unchecked Sendable {
         static let mitm = "proxymaxx.mitm"
         static let relay = "proxymaxx.relay"
         static let webSocket = "proxymaxx.websocket"
+        static let clientHello = "proxymaxx.client-hello"
+        static let alpnObserve = "proxymaxx.alpn-observe"
         static let upstream = "proxymaxx.upstream"
         static let upstreamDecoder = "proxymaxx.upstream-decoder"
         static let upstreamEncoder = "proxymaxx.upstream-encoder"
@@ -98,6 +100,11 @@ public final class ProxyEngine: @unchecked Sendable {
     let leafCache: LeafCertificateCache
     private let contextCache: MITMContextCache
     private let clientTLSContext: NIOSSLContext
+    /// The upstream context used when the client negotiated h2 (#80): it offers `h2`
+    /// alongside `http/1.1` so an origin's negotiated choice can be honored. Only the
+    /// h2 pass-through dials with it; every HTTP/1.1 dial keeps the original context,
+    /// which offers no ALPN at all.
+    private let h2ClientTLSContext: NIOSSLContext
     private let logger: Logger
     private var serverChannel: Channel?
     private var socksChannel: Channel?
@@ -122,9 +129,8 @@ public final class ProxyEngine: @unchecked Sendable {
 
         let leafCache = LeafCertificateCache(authority: authority)
 
-        var tls = TLSConfiguration.makeClientConfiguration()
-        tls.certificateVerification = configuration.verifyUpstreamCertificates ? .fullVerification : .none
-        let clientContext = try NIOSSLContext(configuration: tls)
+        let clientContext = try Self.upstreamTLSContext(verify: configuration.verifyUpstreamCertificates, offerHTTP2: false)
+        let h2ClientContext = try Self.upstreamTLSContext(verify: configuration.verifyUpstreamCertificates, offerHTTP2: true)
 
         self.configuration = configuration
         self.group = resolvedGroup
@@ -132,6 +138,7 @@ public final class ProxyEngine: @unchecked Sendable {
         self.leafCache = leafCache
         self.contextCache = MITMContextCache(leafCache: leafCache)
         self.clientTLSContext = clientContext
+        self.h2ClientTLSContext = h2ClientContext
         self.logger = Logger(label: "oss.proxymaxx.proxykit.engine")
     }
 
@@ -323,15 +330,31 @@ public final class ProxyEngine: @unchecked Sendable {
         }
     }
 
+    /// Build the upstream TLS context. `offerHTTP2` selects the ALPN-aware variant the
+    /// h2 pass-through dials with; every HTTP/1.1 dial keeps a context that offers no
+    /// ALPN, exactly as before Phase 1 (#80).
+    private static func upstreamTLSContext(verify: Bool, offerHTTP2: Bool) throws -> NIOSSLContext {
+        var tls = TLSConfiguration.makeClientConfiguration()
+        tls.certificateVerification = verify ? .fullVerification : .none
+        if offerHTTP2 {
+            tls.applicationProtocols = ["h2", "http/1.1"]
+        }
+        return try NIOSSLContext(configuration: tls)
+    }
+
     /// Open a connection to an upstream server, optionally wrapped in TLS.
+    ///
+    /// `offerHTTP2` is honored only when `useTLS` is set; it offers `h2, http/1.1` so the
+    /// origin's negotiated choice can be read back and mirrored onto the client leg.
     func connectUpstream(
         host: String,
         port: Int,
         useTLS: Bool,
         serverHostname: String,
+        offerHTTP2: Bool = false,
         initializer: @escaping (Channel) -> EventLoopFuture<Void>
     ) -> EventLoopFuture<Channel> {
-        let clientContext = clientTLSContext
+        let clientContext = useTLS && offerHTTP2 ? h2ClientTLSContext : clientTLSContext
         let bootstrap = ClientBootstrap(group: group)
             .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .connectTimeout(.seconds(Int64(configuration.connectTimeoutSeconds)))
@@ -369,20 +392,115 @@ public final class ProxyEngine: @unchecked Sendable {
     /// hand-off waits on a certificate, and a caller that is still installed keeps buffering
     /// throughout that wait; reading the buffer at the switch carries the whole prefix
     /// instead of the part that happened to be there when the wait began.
+    ///
+    /// Before the client handshake is answered, the tunnel bytes are held in a
+    /// `ClientHelloSniffer` so the client's ALPN offer can be read (#80): the MITM side
+    /// advertises only what the origin can actually speak, which keeps an h2-capable
+    /// client's silent HTTP/1.1 fallback on h1-only origins — the Phase 0 baseline —
+    /// while letting h2 through when both ends can speak it.
     @discardableResult
     func beginInterceptedTunnel(
         channel: Channel,
         sslContext: NIOSSLContext,
         frontend: ChannelHandler,
         replay: @escaping () -> ByteBuffer? = { nil },
-        host: String = "-"
+        target: (host: String, port: Int),
+        clientApp: ClientApp?
     ) -> EventLoopFuture<Void> {
         let pipeline = channel.pipeline
+        // Closures capture the sniffer only through the parameter it passes itself, so
+        // the handler never retains the pipeline that holds it.
+        let sniffer = ClientHelloSniffer { [weak self, weak channel] sniffer, outcome in
+            guard let self, let channel else { return }
+            self.decideTunnelProtocol(
+                channel: channel,
+                sniffer: sniffer,
+                outcome: outcome,
+                baseContext: sslContext,
+                frontend: frontend,
+                target: target,
+                clientApp: clientApp
+            )
+        }
+
         let chain = removePlaintextFrontEnd(from: channel)
-            .flatMap { pipeline.addHandler(NIOSSLServerHandler(context: sslContext), name: HandlerName.mitmSSL, position: .first) }
-            .flatMap { pipeline.addHandler(HTTPResponseEncoder(), name: HandlerName.mitmEncoder, position: .before(frontend)) }
-            .flatMap { pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder()), name: HandlerName.mitmDecoder, position: .before(frontend)) }
+            .flatMap { pipeline.addHandler(sniffer, name: HandlerName.clientHello, position: .first) }
             .flatMap { Self.replay(replay(), into: channel) }
+            .flatMap { channel.setOption(ChannelOptions.autoRead, value: true) }
+
+        chain.whenComplete { result in
+            switch result {
+            case .success:
+                channel.read()
+            case .failure(let error):
+                self.emit(.diagnostic("failed to start TLS on client connection [\(target.host)]: \(error)"))
+                channel.close(promise: nil)
+            }
+        }
+        return chain
+    }
+
+    /// Choose what the client leg speaks, from its offer and what the origin can match.
+    ///
+    /// The two negotiations are serialized through the sniffed ClientHello, so no
+    /// combination can end up with the legs disagreeing: a client that never offered h2
+    /// keeps the pre-ALPN pipeline untouched, and one that did is answered with exactly
+    /// what the origin negotiated.
+    private func decideTunnelProtocol(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        outcome: ClientHello.InspectResult,
+        baseContext: NIOSSLContext,
+        frontend: ChannelHandler,
+        target: (host: String, port: Int),
+        clientApp: ClientApp?
+    ) {
+        precondition(channel.eventLoop.inEventLoop)
+        guard case .complete(let protocols) = outcome, protocols.contains("h2") else {
+            // The client never offered h2 (or the hello was not recognizable as one).
+            // Advertise nothing — byte-for-byte the handshake that existed before this
+            // change — and let the HTTP/1.1 pipeline run as always.
+            resumeTunnel(channel: channel, sniffer: sniffer, sslContext: baseContext, host: target.host) { clientChannel, _ in
+                Self.installClientHTTPCodecs(clientChannel, frontend: frontend)
+            }
+            return
+        }
+
+        // The client can speak h2. Whether the MITM offers it depends on the origin:
+        // dial the upstream once, negotiate ALPN, and mirror the answer.
+        startHTTP2PassThrough(
+            channel: channel,
+            sniffer: sniffer,
+            baseContext: baseContext,
+            frontend: frontend,
+            target: target,
+            clientApp: clientApp
+        ).whenFailure { error in
+            self.emit(.diagnostic("failed to start TLS on client connection [\(target.host)]: \(error)"))
+            channel.close(promise: nil)
+        }
+    }
+
+    /// Install the TLS handler with the negotiated advertisement and resume the tunnel.
+    ///
+    /// Shared tail for every negotiation outcome: reads are paused, the TLS handler goes
+    /// in at the head, the buffered ClientHello is replayed into it byte-exact, the
+    /// sniffer comes out, and `postTLS` installs whatever decrypts or relays what follows
+    /// (it receives the installed SSL handler so its position can be referenced).
+    private func resumeTunnel(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        sslContext: NIOSSLContext,
+        host: String,
+        postTLS: @escaping (Channel, ChannelHandler) -> EventLoopFuture<Void>
+    ) -> EventLoopFuture<Void> {
+        let pipeline = channel.pipeline
+        let sslHandler = NIOSSLServerHandler(context: sslContext)
+        let chain = channel.setOption(ChannelOptions.autoRead, value: false)
+            .flatMap { pipeline.addHandler(sslHandler, name: HandlerName.mitmSSL, position: .first) }
+            .flatMap { Self.replay(sniffer.takeBuffered(), into: channel) }
+            .flatMap { pipeline.removeHandler(sniffer) }
+            .flatMap { postTLS(channel, sslHandler) }
             .flatMap { channel.setOption(ChannelOptions.autoRead, value: true) }
 
         chain.whenComplete { result in
@@ -395,6 +513,160 @@ public final class ProxyEngine: @unchecked Sendable {
             }
         }
         return chain
+    }
+
+    /// The codecs that parse decrypted HTTP/1.1 in front of the tunnel's frontend.
+    private static func installClientHTTPCodecs(
+        _ channel: Channel,
+        frontend: ChannelHandler
+    ) -> EventLoopFuture<Void> {
+        let pipeline = channel.pipeline
+        return pipeline.addHandler(HTTPResponseEncoder(), name: HandlerName.mitmEncoder, position: .before(frontend))
+            .flatMap { pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder()), name: HandlerName.mitmDecoder, position: .before(frontend)) }
+    }
+
+    /// Dial the origin once, negotiating ALPN, purely to learn what it can speak.
+    ///
+    /// `relay` is installed into the probe pipeline *before* the handshake so nothing
+    /// the origin sends after completing it — its first `SETTINGS`, typically — is
+    /// dropped: the relay buffers until its peer is wired. The returned channel is live
+    /// and — when h2 was negotiated — already usable as the tunnel's upstream. A `nil`
+    /// probe means the dial taught nothing usable: either the connection never happened
+    /// or its TLS failed (a failed handshake closes its own channel), and the caller
+    /// falls back to the pre-ALPN advertisement.
+    private func probeUpstreamALPN(
+        target: (host: String, port: Int),
+        relay: TunnelRelayHandler
+    ) -> EventLoopFuture<(probe: Channel?, negotiated: String?)> {
+        let negotiated = group.next().makePromise(of: String?.self)
+        let observer = ALPNObserver { negotiated.completeWith($0) }
+        return connectUpstream(
+            host: target.host,
+            port: target.port,
+            useTLS: true,
+            serverHostname: target.host,
+            offerHTTP2: true
+        ) { upstream in
+            upstream.pipeline.addHandler(relay, name: HandlerName.relay)
+                .flatMap { upstream.pipeline.addHandler(observer, name: HandlerName.alpnObserve, position: .before(relay)) }
+        }
+        .flatMap { upstream -> EventLoopFuture<(probe: Channel?, negotiated: String?)> in
+            negotiated.futureResult.map { (upstream, $0) }
+        }
+        .recover { _ in (probe: nil, negotiated: nil) }
+    }
+
+    /// Continue an intercepted tunnel whose client offered h2.
+    ///
+    /// The origin is dialed once to learn whether it speaks h2; when it does, the client
+    /// leg advertises h2 so the client picks it, and the decrypted bytes are relayed
+    /// verbatim into the probed upstream connection. When it does not, the client is
+    /// answered with the pre-ALPN advertisement and falls back to HTTP/1.1 exactly as it
+    /// did before this change — a failed probe falls through the same way and lets the
+    /// request-time dial report the real error, as it always has.
+    ///
+    /// No frame parsing happens until Phase 2/3 (#81, #82), so an h2 exchange is
+    /// captured only as a connection-level flow tagged `HTTP/2`, with its bodies opaque.
+    /// The flow uses the RFC 7540 §3.5 connection preface (`PRI * HTTP/2.0`) as its
+    /// head: it is the one honest thing the proxy can name about an unparsed h2
+    /// connection.
+    private func startHTTP2PassThrough(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        baseContext: NIOSSLContext,
+        frontend: ChannelHandler,
+        target: (host: String, port: Int),
+        clientApp: ClientApp?
+    ) -> EventLoopFuture<Void> {
+        let upstreamRelay = TunnelRelayHandler()
+        return probeUpstreamALPN(target: target, relay: upstreamRelay).flatMap { probe, negotiated -> EventLoopFuture<Void> in
+            guard let probe, negotiated == "h2" else {
+                if let probe {
+                    probe.close(promise: nil)
+                }
+                return self.resumeTunnel(channel: channel, sniffer: sniffer, sslContext: baseContext, host: target.host) { clientChannel, _ in
+                    Self.installClientHTTPCodecs(clientChannel, frontend: frontend)
+                }
+            }
+            return self.wireHTTP2PassThrough(
+                channel: channel,
+                sniffer: sniffer,
+                probe: probe,
+                upstreamRelay: upstreamRelay,
+                target: target,
+                clientApp: clientApp
+            )
+        }
+    }
+
+    /// Wire the h2 pass-through now that both ends have negotiated h2.
+    private func wireHTTP2PassThrough(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        probe: Channel,
+        upstreamRelay: TunnelRelayHandler,
+        target: (host: String, port: Int),
+        clientApp: ClientApp?
+    ) -> EventLoopFuture<Void> {
+        let h2Context: EventLoopFuture<NIOSSLContext> = {
+            let promise = channel.eventLoop.makePromise(of: NIOSSLContext.self)
+            Task {
+                do {
+                    promise.succeed(try await self.mitmContext(forHost: target.host, advertiseHTTP2: true))
+                } catch {
+                    promise.fail(error)
+                }
+            }
+            return promise.futureResult
+        }()
+
+        return h2Context.flatMap { context -> EventLoopFuture<Void> in
+            var timing = FlowTiming()
+            timing.requestSent = Date()
+            let recorder = FlowRecorder(
+                flow: Flow(
+                    request: HTTPRequest(
+                        method: "PRI",
+                        scheme: "https",
+                        host: target.host,
+                        port: target.port,
+                        path: "*",
+                        httpVersion: "HTTP/2"
+                    ),
+                    timing: timing,
+                    isIntercepted: true,
+                    clientApp: clientApp,
+                    clientAddress: HTTPForwardHandler.clientAddress(channel)
+                ),
+                configuration: self.configuration,
+                onEmit: { flow in self.emitFlow(flow) }
+            )
+
+            let clientRelay = TunnelRelayHandler()
+            clientRelay.onClosed = { recorder.complete() }
+            // The observer sits between the SSL handler and the relay only until the
+            // handshake reports back. A client that offered h2 but negotiated anything
+            // else would push HTTP/1.1 into an h2-only connection, so it is closed
+            // rather than relayed.
+            let clientObserver = ALPNObserver { [weak self, weak channel] result in
+                guard case .success(let negotiated) = result, negotiated != "h2" else { return }
+                self?.emit(.diagnostic(
+                    "client negotiated \(negotiated ?? "nothing") on an h2-advertised connection [\(target.host)]; closing"
+                ))
+                channel?.close(promise: nil)
+            }
+
+            return self.resumeTunnel(channel: channel, sniffer: sniffer, sslContext: context, host: target.host) { clientChannel, sslHandler in
+                let pipeline = clientChannel.pipeline
+                return pipeline.removeHandler(name: HandlerName.frontend)
+                    .flatMap { pipeline.addHandler(clientRelay, name: HandlerName.relay, position: .after(sslHandler)) }
+                    .flatMap {
+                        clientRelay.peer = probe
+                        upstreamRelay.peer = clientChannel
+                        return pipeline.addHandler(clientObserver, name: HandlerName.alpnObserve, position: .before(clientRelay))
+                    }
+            }
+        }
     }
 
     /// Hand bytes that were read to classify a connection back to the pipeline.
@@ -546,8 +818,11 @@ public final class ProxyEngine: @unchecked Sendable {
     }
 
     /// Build (or reuse) the TLS context that presents a leaf certificate for `host`.
-    func mitmContext(forHost host: String) async throws -> NIOSSLContext {
-        try await contextCache.context(forHost: host)
+    ///
+    /// `advertiseHTTP2` selects the ALPN-aware variant used for the h2 pass-through (#80);
+    /// see `MITMContextCache` for what each variant advertises.
+    func mitmContext(forHost host: String, advertiseHTTP2: Bool = false) async throws -> NIOSSLContext {
+        try await contextCache.context(forHost: host, advertiseHTTP2: advertiseHTTP2)
     }
 
     /// True when `host` is an IPv4 or IPv6 literal rather than a DNS name.

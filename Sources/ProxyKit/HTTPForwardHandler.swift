@@ -16,6 +16,10 @@ final class TunnelRelayHandler: ChannelInboundHandler {
     private var peerChannel: Channel?
     /// Bytes that arrived before the peer was wired up, flushed as soon as it is.
     private var pending: [ByteBuffer] = []
+    private var reportedClosed = false
+    /// Invoked at most once, when this side of the relay sees the connection end. The
+    /// h2 pass-through uses it to close the tunnel's connection-level flow.
+    var onClosed: (() -> Void)?
 
     var peer: Channel? {
         get {
@@ -48,12 +52,25 @@ final class TunnelRelayHandler: ChannelInboundHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        reportClosed()
         peer?.close(promise: nil)
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
+        reportClosed()
         peer?.close(promise: nil)
         context.close(promise: nil)
+    }
+
+    private func reportClosed() {
+        lock.lock()
+        let alreadyReported = reportedClosed
+        reportedClosed = true
+        let hook = onClosed
+        lock.unlock()
+        if !alreadyReported {
+            hook?()
+        }
     }
 }
 
@@ -184,7 +201,13 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 channel.eventLoop.execute {
                     if let sslContext {
                         self.tunnel = target
-                        engine.beginInterceptedTunnel(channel: channel, sslContext: sslContext, frontend: self, host: target.host)
+                        engine.beginInterceptedTunnel(
+                            channel: channel,
+                            sslContext: sslContext,
+                            frontend: self,
+                            target: target,
+                            clientApp: self.clientApp
+                        )
                     } else {
                         engine.beginOpaqueTunnel(channel: channel, target: target)
                     }

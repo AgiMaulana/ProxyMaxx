@@ -50,17 +50,20 @@ final class HTTP2Phase0Tests: XCTestCase {
 
     // MARK: - MITM on, origin requires h2
 
-    /// An origin that speaks nothing but h2 is unreachable through the MITM today: the
-    /// upstream leg offers no ALPN and then frames the request as HTTP/1.1, which an
-    /// h2 origin cannot accept. Pinned as the Phase 1/2 target.
-    func testH2OnlyOriginIsUnreachableThroughMITMToday() throws {
+    /// An origin that speaks nothing but h2 is reachable through the MITM since Phase 1
+    /// (#80): the upstream leg offers `h2, http/1.1`, and the origin's h2 answer is
+    /// mirrored onto the client leg, whose h2 bytes are relayed decrypted-but-unparsed.
+    /// Before Phase 1 this exchange failed outright — the upstream offered no ALPN and
+    /// framed the request as HTTP/1.1 — which this suite pinned as the documented gap
+    /// the earlier phases were expected to flip. The flow-level shape of the pass-through
+    /// is asserted in `HTTP2Phase1Tests`.
+    func testH2OnlyOriginIsReachableThroughMITMSincePhase1() throws {
         let harness = try makeH2OriginHarness(alpn: .h2Only, originBody: "{\"h2-only\":true}")
         defer { harness.stop() }
 
         let result = try harness.curl(["--http2"], path: "/h2-only")
-        XCTAssertNotEqual(result.status, 0, "an h2-only origin must be unreachable through MITM today; curl said: \(result.output)")
-        let flow = harness.collector.waitForCompletedFlow(timeout: 2)
-        XCTAssertNil(flow?.response, "the request never gets a response from an h2-only origin")
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.output, "{\"h2-only\":true}")
     }
 
     // MARK: - MITM off (opaque tunnel)
