@@ -264,7 +264,8 @@ final class SOCKS5Handler: ChannelInboundHandler, RemovableChannelHandler {
                             sslContext: sslContext,
                             frontend: frontend,
                             replay: { self.takePending() },
-                            host: target.host
+                            target: target,
+                            clientApp: self.clientApp
                         )
                     } catch {
                         engine.emit(.diagnostic("SOCKS5 tunnel setup failed for \(target.host): \(error)"))
