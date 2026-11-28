@@ -1,5 +1,9 @@
 name: Tests
 
+# DISABLED: the `.disabled` extension keeps this out of GitHub's workflow set, so
+# nothing triggers it. To re-enable, rename back to `tests.yml` (and run
+# `gh workflow enable Tests` if GitHub still shows it disabled).
+#
 # The regression gate for HTTP/2 work (#79): the full suite, including the HTTP/1.1
 # end-to-end integration tests, must stay green on every phase that touches the proxy
 # engine. See docs and the Phase 0 issue for the recorded baseline.
