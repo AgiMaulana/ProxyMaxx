@@ -1,0 +1,82 @@
+import Foundation
+import NIOCore
+import NIOHTTP2
+
+/// Relays HTTP/2 frames between the two decrypted legs of an intercepted tunnel.
+///
+/// This is the engine layer (#81) as it lives in the proxy: one relay sits above each
+/// leg's `NIOHTTP2Handler`, frames decoded on one leg are re-encoded on the other, and
+/// nothing else moves. The HPACK dynamic tables stay per connection — `NIOHTTP2Handler`
+/// decodes and re-encodes every header block, so raw header bytes never cross the
+/// middle. Connection-management frames are consumed by each leg's own handler and are
+/// deliberately not relayed: the two connections negotiate SETTINGS and flow control
+/// independently, and `NIOHTTP2Handler` buffers outbound DATA against each peer's
+/// windows, so the middle answers `WINDOW_UPDATE` on both sides on its own behalf.
+///
+/// Observation hooks make this the capture seam without pulling FlowKit in: a caller
+/// can watch the frames crossing, and learn when the connection ends or errors, without
+/// this handler knowing why. A relay built with no hooks is a pure pipe.
+final class HTTP2FrameRelay: ChannelInboundHandler {
+    typealias InboundIn = HTTP2Frame
+
+    private let lock = NSLock()
+    private var peerChannel: Channel?
+    private let onFrame: ((HTTP2Frame) -> Void)?
+    private let onEnded: (() -> Void)?
+    private let onError: ((Error) -> Void)?
+
+    /// The opposite leg, written with the frames this relay carries.
+    var peer: Channel? {
+        get {
+            lock.lock(); defer { lock.unlock() }
+            return peerChannel
+        }
+        set {
+            lock.lock()
+            peerChannel = newValue
+            lock.unlock()
+        }
+    }
+
+    /// - Parameters:
+    ///   - onFrame: every frame this leg decoded, before it is relayed.
+    ///   - onEnded: the connection went away (cleanly or not) — exactly once.
+    ///   - onError: a protocol error tore the connection down, before `onEnded`.
+    init(
+        onFrame: ((HTTP2Frame) -> Void)? = nil,
+        onEnded: (() -> Void)? = nil,
+        onError: ((Error) -> Void)? = nil
+    ) {
+        self.onFrame = onFrame
+        self.onEnded = onEnded
+        self.onError = onError
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let frame = unwrapInboundIn(data)
+        onFrame?(frame)
+        if Self.isRelayable(frame.payload), let peer = peerChannel {
+            peer.writeAndFlush(NIOAny(frame), promise: nil)
+        }
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: Error) {
+        onError?(error)
+        peer?.close(promise: nil)
+        context.close(promise: nil)
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        onEnded?()
+        peer?.close(promise: nil)
+    }
+
+    /// Frames that belong to a stream (or tear one down) cross the middle; everything
+    /// connection-level stays between each leg and its own peer.
+    private static func isRelayable(_ payload: HTTP2Frame.FramePayload) -> Bool {
+        switch payload {
+        case .headers, .data, .rstStream, .goAway: return true
+        default: return false
+        }
+    }
+}
