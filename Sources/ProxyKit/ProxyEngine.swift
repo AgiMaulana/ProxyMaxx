@@ -3,6 +3,7 @@ import Darwin
 import NIOCore
 import NIOPosix
 import NIOHTTP1
+import NIOHTTP2
 import NIOSSL
 import Logging
 import CertKit
@@ -25,6 +26,7 @@ public final class ProxyEngine: @unchecked Sendable {
         static let mitm = "proxymaxx.mitm"
         static let relay = "proxymaxx.relay"
         static let webSocket = "proxymaxx.websocket"
+        static let http2 = "proxymaxx.http2"
         static let clientHello = "proxymaxx.client-hello"
         static let alpnObserve = "proxymaxx.alpn-observe"
         static let upstream = "proxymaxx.upstream"
@@ -468,7 +470,7 @@ public final class ProxyEngine: @unchecked Sendable {
 
         // The client can speak h2. Whether the MITM offers it depends on the origin:
         // dial the upstream once, negotiate ALPN, and mirror the answer.
-        startHTTP2PassThrough(
+        startHTTP2Tunnel(
             channel: channel,
             sniffer: sniffer,
             baseContext: baseContext,
@@ -527,16 +529,19 @@ public final class ProxyEngine: @unchecked Sendable {
 
     /// Dial the origin once, negotiating ALPN, purely to learn what it can speak.
     ///
-    /// `relay` is installed into the probe pipeline *before* the handshake so nothing
-    /// the origin sends after completing it — its first `SETTINGS`, typically — is
-    /// dropped: the relay buffers until its peer is wired. The returned channel is live
-    /// and — when h2 was negotiated — already usable as the tunnel's upstream. A `nil`
-    /// probe means the dial taught nothing usable: either the connection never happened
-    /// or its TLS failed (a failed handshake closes its own channel), and the caller
-    /// falls back to the pre-ALPN advertisement.
+    /// `appending` installs the handlers that will carry the tunnel's traffic if the
+    /// origin speaks h2 — byte relays, or the decode stack when h2 decoding is on (#82) —
+    /// before the handshake so nothing the origin sends after completing it, its first
+    /// `SETTINGS` typically, is dropped. The ALPN observer goes in directly after the
+    /// SSL handler so the handshake event reaches it regardless of what the appended
+    /// stack forwards. The returned channel is live and — when h2 was negotiated —
+    /// already usable as the tunnel's upstream. A `nil` probe means the dial taught
+    /// nothing usable: either the connection never happened or its TLS failed (a failed
+    /// handshake closes its own channel), and the caller falls back to the pre-ALPN
+    /// advertisement.
     private func probeUpstreamALPN(
         target: (host: String, port: Int),
-        relay: TunnelRelayHandler
+        appending: @escaping (Channel) -> EventLoopFuture<Void>
     ) -> EventLoopFuture<(probe: Channel?, negotiated: String?)> {
         let negotiated = group.next().makePromise(of: String?.self)
         let observer = ALPNObserver { negotiated.completeWith($0) }
@@ -547,8 +552,8 @@ public final class ProxyEngine: @unchecked Sendable {
             serverHostname: target.host,
             offerHTTP2: true
         ) { upstream in
-            upstream.pipeline.addHandler(relay, name: HandlerName.relay)
-                .flatMap { upstream.pipeline.addHandler(observer, name: HandlerName.alpnObserve, position: .before(relay)) }
+            upstream.pipeline.addHandler(observer, name: HandlerName.alpnObserve)
+                .flatMap { appending(upstream) }
         }
         .flatMap { upstream -> EventLoopFuture<(probe: Channel?, negotiated: String?)> in
             negotiated.futureResult.map { (upstream, $0) }
@@ -559,18 +564,46 @@ public final class ProxyEngine: @unchecked Sendable {
     /// Continue an intercepted tunnel whose client offered h2.
     ///
     /// The origin is dialed once to learn whether it speaks h2; when it does, the client
-    /// leg advertises h2 so the client picks it, and the decrypted bytes are relayed
-    /// verbatim into the probed upstream connection. When it does not, the client is
-    /// answered with the pre-ALPN advertisement and falls back to HTTP/1.1 exactly as it
-    /// did before this change — a failed probe falls through the same way and lets the
+    /// leg advertises h2 so the client picks it, and the exchange crosses the middle
+    /// either as verbatim bytes (decoding off) or as frames observed per stream
+    /// (decoding on, #82). When the origin does not speak h2, the client is answered
+    /// with the pre-ALPN advertisement and falls back to HTTP/1.1 exactly as it did
+    /// before this change — a failed probe falls through the same way and lets the
     /// request-time dial report the real error, as it always has.
     ///
-    /// No frame parsing happens until Phase 2/3 (#81, #82), so an h2 exchange is
-    /// captured only as a connection-level flow tagged `HTTP/2`, with its bodies opaque.
-    /// The flow uses the RFC 7540 §3.5 connection preface (`PRI * HTTP/2.0`) as its
-    /// head: it is the one honest thing the proxy can name about an unparsed h2
-    /// connection.
-    private func startHTTP2PassThrough(
+    /// Without frame decoding the exchange is captured only as a connection-level flow
+    /// tagged `HTTP/2`, with its bodies opaque. The flow uses the RFC 7540 §3.5
+    /// connection preface (`PRI * HTTP/2.0`) as its head: it is the one honest thing the
+    /// proxy can name about an unparsed h2 connection.
+    private func startHTTP2Tunnel(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        baseContext: NIOSSLContext,
+        frontend: ChannelHandler,
+        target: (host: String, port: Int),
+        clientApp: ClientApp?
+    ) -> EventLoopFuture<Void> {
+        if configuration.http2DecodingEnabled {
+            return startHTTP2DecodeRelay(
+                channel: channel,
+                sniffer: sniffer,
+                baseContext: baseContext,
+                frontend: frontend,
+                target: target,
+                clientApp: clientApp
+            )
+        }
+        return startHTTP2BytePassThrough(
+            channel: channel,
+            sniffer: sniffer,
+            baseContext: baseContext,
+            frontend: frontend,
+            target: target,
+            clientApp: clientApp
+        )
+    }
+
+    private func startHTTP2BytePassThrough(
         channel: Channel,
         sniffer: ClientHelloSniffer,
         baseContext: NIOSSLContext,
@@ -579,16 +612,20 @@ public final class ProxyEngine: @unchecked Sendable {
         clientApp: ClientApp?
     ) -> EventLoopFuture<Void> {
         let upstreamRelay = TunnelRelayHandler()
-        return probeUpstreamALPN(target: target, relay: upstreamRelay).flatMap { probe, negotiated -> EventLoopFuture<Void> in
+        return probeUpstreamALPN(target: target) { upstream in
+            upstream.pipeline.addHandler(upstreamRelay, name: HandlerName.relay)
+        }.flatMap { probe, negotiated -> EventLoopFuture<Void> in
             guard let probe, negotiated == "h2" else {
-                if let probe {
-                    probe.close(promise: nil)
-                }
-                return self.resumeTunnel(channel: channel, sniffer: sniffer, sslContext: baseContext, host: target.host) { clientChannel, _ in
-                    Self.installClientHTTPCodecs(clientChannel, frontend: frontend)
-                }
+                return self.fallbackToHTTP1(
+                    channel: channel,
+                    sniffer: sniffer,
+                    probe: probe,
+                    baseContext: baseContext,
+                    frontend: frontend,
+                    target: target
+                )
             }
-            return self.wireHTTP2PassThrough(
+            return self.wireHTTP2BytePassThrough(
                 channel: channel,
                 sniffer: sniffer,
                 probe: probe,
@@ -599,8 +636,76 @@ public final class ProxyEngine: @unchecked Sendable {
         }
     }
 
+    /// The decode relay (#82): `NIOHTTP2Handler` on each leg observes its peer's
+    /// protocol state, and the taps record every stream as its own flow.
+    private func startHTTP2DecodeRelay(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        baseContext: NIOSSLContext,
+        frontend: ChannelHandler,
+        target: (host: String, port: Int),
+        clientApp: ClientApp?
+    ) -> EventLoopFuture<Void> {
+        let capture = HTTP2StreamCapture(
+            target: target,
+            configuration: configuration,
+            clientApp: clientApp,
+            clientAddress: HTTPForwardHandler.clientAddress(channel),
+            onEmit: { [weak self] flow in self?.emitFlow(flow) }
+        )
+        let originTap = HTTP2FrameTap(leg: .originToClient, capture: capture)
+        return probeUpstreamALPN(target: target) { upstream in
+            upstream.pipeline.addHandler(NIOHTTP2Handler(mode: .client), name: HandlerName.http2)
+                .flatMap { upstream.pipeline.addHandler(originTap, name: HandlerName.relay) }
+        }.flatMap { probe, negotiated -> EventLoopFuture<Void> in
+            guard let probe, negotiated == "h2" else {
+                return self.fallbackToHTTP1(
+                    channel: channel,
+                    sniffer: sniffer,
+                    probe: probe,
+                    baseContext: baseContext,
+                    frontend: frontend,
+                    target: target
+                )
+            }
+            return self.wireHTTP2DecodeRelay(
+                channel: channel,
+                sniffer: sniffer,
+                probe: probe,
+                originTap: originTap,
+                capture: capture,
+                target: target
+            )
+        }
+    }
+
+    /// The h1 fallback shared by both relay modes: discard the probe, answer the client
+    /// with the pre-ALPN advertisement, and run the HTTP/1.1 pipeline as always.
+    private func fallbackToHTTP1(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        probe: Channel?,
+        baseContext: NIOSSLContext,
+        frontend: ChannelHandler,
+        target: (host: String, port: Int)
+    ) -> EventLoopFuture<Void> {
+        // The origin cannot (or would not) speak h2, so the client is answered with the
+        // pre-ALPN advertisement and falls back to HTTP/1.1 exactly as it did before
+        // this change. A probe that taught nothing durable is discarded; a failed probe
+        // falls through the same way and lets the request-time dial report the real
+        // error, as it always has.
+        if let probe {
+            probe.close(promise: nil)
+        }
+        return resumeTunnel(channel: channel, sniffer: sniffer, sslContext: baseContext, host: target.host) { clientChannel, _ in
+            Self.installClientHTTPCodecs(clientChannel, frontend: frontend)
+        }
+    }
+
     /// Wire the h2 pass-through now that both ends have negotiated h2.
-    private func wireHTTP2PassThrough(
+    /// Wire the byte pass-through: the two decrypted legs are piped verbatim, the
+    /// exchange captured only as a connection-level flow.
+    private func wireHTTP2BytePassThrough(
         channel: Channel,
         sniffer: ClientHelloSniffer,
         probe: Channel,
@@ -664,6 +769,60 @@ public final class ProxyEngine: @unchecked Sendable {
                         clientRelay.peer = probe
                         upstreamRelay.peer = clientChannel
                         return pipeline.addHandler(clientObserver, name: HandlerName.alpnObserve, position: .before(clientRelay))
+                    }
+            }
+        }
+    }
+
+    /// Wire the decode relay (#82): `NIOHTTP2Handler` sits directly behind the MITM
+    /// TLS on the client leg and behind the upstream TLS on the origin leg, each owning
+    /// its connection's preface, SETTINGS, and HPACK tables; the taps in between relay
+    /// stream frames and feed the capture.
+    private func wireHTTP2DecodeRelay(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        probe: Channel,
+        originTap: HTTP2FrameTap,
+        capture: HTTP2StreamCapture,
+        target: (host: String, port: Int)
+    ) -> EventLoopFuture<Void> {
+        let h2Context: EventLoopFuture<NIOSSLContext> = {
+            let promise = channel.eventLoop.makePromise(of: NIOSSLContext.self)
+            Task {
+                do {
+                    promise.succeed(try await self.mitmContext(forHost: target.host, advertiseHTTP2: true))
+                } catch {
+                    promise.fail(error)
+                }
+            }
+            return promise.futureResult
+        }()
+
+        return h2Context.flatMap { context -> EventLoopFuture<Void> in
+            let clientTap = HTTP2FrameTap(leg: .clientToOrigin, capture: capture)
+            // The observer sits between the SSL handler and the decode stack only until
+            // the handshake reports back. A client that offered h2 but negotiated
+            // anything else would push HTTP/1.1 into an h2-only connection, so it is
+            // closed rather than relayed.
+            let clientObserver = ALPNObserver { [weak self, weak channel] result in
+                guard case .success(let negotiated) = result, negotiated != "h2" else { return }
+                self?.emit(.diagnostic(
+                    "client negotiated \(negotiated ?? "nothing") on an h2-advertised connection [\(target.host)]; closing"
+                ))
+                channel?.close(promise: nil)
+            }
+
+            return self.resumeTunnel(channel: channel, sniffer: sniffer, sslContext: context, host: target.host) { clientChannel, sslHandler in
+                let pipeline = clientChannel.pipeline
+                let h2Handler = NIOHTTP2Handler(mode: .server)
+                return pipeline.removeHandler(name: HandlerName.frontend)
+                    .flatMap { pipeline.addHandler(clientObserver, name: HandlerName.alpnObserve, position: .after(sslHandler)) }
+                    .flatMap { pipeline.addHandler(h2Handler, name: HandlerName.http2, position: .after(clientObserver)) }
+                    .flatMap { pipeline.addHandler(clientTap, name: HandlerName.relay, position: .after(h2Handler)) }
+                    .flatMap {
+                        clientTap.peer = probe
+                        originTap.peer = clientChannel
+                        return clientChannel.eventLoop.makeSucceededVoidFuture()
                     }
             }
         }

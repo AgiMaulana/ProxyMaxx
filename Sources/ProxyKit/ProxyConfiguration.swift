@@ -30,6 +30,10 @@ public struct ProxyConfiguration: Sendable {
     public var connectTimeoutSeconds: Int
     /// Time allowed for an upstream response to complete.
     public var requestTimeoutSeconds: Int
+    /// Decode intercepted HTTP/2 into per-stream flows (#82). Off by default: without it,
+    /// h2 tunnels are relayed verbatim and captured only as connection-level flows with
+    /// opaque bodies (Phase 1, #80).
+    public var http2DecodingEnabled: Bool
 
     public init(
         host: String = "127.0.0.1",
@@ -42,7 +46,8 @@ public struct ProxyConfiguration: Sendable {
         streamingBodyCaptureBytes: Int = 256 * 1024,
         liveBodyEmitBytes: Int = 512 * 1024,
         connectTimeoutSeconds: Int = 15,
-        requestTimeoutSeconds: Int = 120
+        requestTimeoutSeconds: Int = 120,
+        http2DecodingEnabled: Bool = false
     ) {
         self.host = host
         self.port = port
@@ -55,6 +60,7 @@ public struct ProxyConfiguration: Sendable {
         self.liveBodyEmitBytes = liveBodyEmitBytes
         self.connectTimeoutSeconds = connectTimeoutSeconds
         self.requestTimeoutSeconds = requestTimeoutSeconds
+        self.http2DecodingEnabled = http2DecodingEnabled
     }
 }
 
