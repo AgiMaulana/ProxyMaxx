@@ -652,6 +652,11 @@ public final class ProxyEngine: @unchecked Sendable {
             configuration: configuration,
             clientApp: clientApp,
             clientAddress: HTTPForwardHandler.clientAddress(channel),
+            localResolution: { [weak self] request in
+                guard let self else { return nil }
+                return self.localResolution(for: request)
+            },
+            onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
             onEmit: { [weak self] flow in self?.emitFlow(flow) }
         )
         let originTap = HTTP2FrameRelay(
@@ -806,6 +811,7 @@ public final class ProxyEngine: @unchecked Sendable {
         return h2Context.flatMap { context -> EventLoopFuture<Void> in
             let clientTap = HTTP2FrameRelay(
                 onFrame: { [capture] frame in capture.observeClientFrame(frame) },
+                shouldRelay: { [capture] frame in capture.shouldRelayClientFrame(frame) },
                 onEnded: { [capture] in capture.connectionEnded("h2 connection closed before every stream completed") },
                 onError: { [capture] error in capture.connectionEnded("h2 connection error: \(error)") }
             )
@@ -829,6 +835,9 @@ public final class ProxyEngine: @unchecked Sendable {
                     .flatMap { pipeline.addHandler(h2Handler, name: HandlerName.http2, position: .after(clientObserver)) }
                     .flatMap { pipeline.addHandler(clientTap, name: HandlerName.relay, position: .after(h2Handler)) }
                     .flatMap {
+                        // The writer binds before reads resume, so no request HEADERS can
+                        // arrive ahead of it and a Map Local match is always servable.
+                        capture.bindClientWriter(channel: clientChannel)
                         clientTap.peer = probe
                         originTap.peer = clientChannel
                         return clientChannel.eventLoop.makeSucceededVoidFuture()

@@ -130,7 +130,7 @@ let package = Package(
         .testTarget(
             name: "ProxyKitTests",
             dependencies: [
-                "ProxyKit", "CertKit", "FlowKit", "RuleKit", "ClientKit",
+                "ProxyKit", "CertKit", "FlowKit", "RuleKit", "ClientKit", "CodeGenKit",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOEmbedded", package: "swift-nio"),

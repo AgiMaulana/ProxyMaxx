@@ -39,9 +39,33 @@ extension FlowKit.HTTPHeaders {
 
 /// Header fields that belong to the HTTP/1.1 connection, not the message, and are
 /// therefore illegal (or meaningless) in an h2 header block.
-private let HTTP2ForbiddenHeaders: Set<String> = [
+let HTTP2ForbiddenHeaders: Set<String> = [
     "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te",
 ]
+
+extension HPACKHeaders {
+    /// Render FlowKit headers into an h2 response header block (#83).
+    ///
+    /// Used for responses the proxy synthesizes locally (Map Local): the status
+    /// pseudo-header leads, connection-framing fields h2 forbids are dropped, and
+    /// `Content-Length` — when a body is carried — is set from the body the proxy
+    /// actually frames rather than from whatever the source file claimed.
+    init(statusCode: Int, headers: FlowKit.HTTPHeaders, contentLength: Int?) {
+        self.init()
+        self.add(name: ":status", value: "\(statusCode)")
+        for entry in headers.entries {
+            let name = entry.name.lowercased()
+            if HTTP2ForbiddenHeaders.contains(name) { continue }
+            if name == "content-length" { continue }
+            // h2 requires header field names to be lowercase (RFC 7540 § 8.1.2); the
+            // mapped file's headers keep their HTTP/1.1 spelling.
+            self.add(name: name, value: entry.value)
+        }
+        if let contentLength {
+            self.add(name: "content-length", value: "\(contentLength)")
+        }
+    }
+}
 
 extension HTTPVersion {
     var flowString: String { "HTTP/\(major).\(minor)" }
