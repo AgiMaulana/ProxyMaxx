@@ -177,6 +177,64 @@ final class FlowRecorder: @unchecked Sendable {
         }
     }
 
+    /// Record a response head that arrived already in FlowKit form (#82) — h2 responses
+    /// are mapped from HPACK rather than an NIO `HTTPResponseHead`, and are tagged
+    /// `HTTP/2` directly instead of going through the 1.x version type.
+    func responseHead(_ response: HTTPResponse) {
+        let streaming = Self.isStreamingResponse(headers: response.headers)
+        mutate { flow in
+            flow.response = response
+            flow.timing.responseStarted = Date()
+            if streaming {
+                flow.isStreamingResponse = true
+            }
+        }
+    }
+
+    /// Record request DATA frame bytes from an h2 stream (#82), capped like the
+    /// HTTP/1.1 request capture.
+    func appendRequestBody(_ data: Data) {
+        guard !data.isEmpty else { return }
+        lock.lock()
+        var request = flow.request
+        let currentCount = request.body.count
+        let cap = configuration.maxCapturedRequestBodyBytes
+        if currentCount < cap {
+            let available = cap - currentCount
+            if data.count > available {
+                request.body.append(data.prefix(available))
+                flow.requestBodyTruncated = true
+            } else {
+                request.body.append(data)
+            }
+            flow.request = request
+        } else {
+            flow.requestBodyTruncated = true
+        }
+        let snapshot = flow
+        lock.unlock()
+        onEmit(snapshot)
+    }
+
+    /// Fold h2 request trailers (#82) into the captured request headers.
+    func appendRequestTrailers(_ trailers: FlowKit.HTTPHeaders) {
+        mutate { flow in
+            for header in trailers.entries {
+                flow.request.headers.add(name: header.name, value: header.value)
+            }
+        }
+    }
+
+    /// Fold h2 response trailers (#82) into the captured response headers. gRPC closes
+    /// streams with `grpc-status` trailers, which belong in the flow's header list.
+    func appendResponseTrailers(_ trailers: FlowKit.HTTPHeaders) {
+        mutate { flow in
+            for header in trailers.entries {
+                flow.response?.headers.add(name: header.name, value: header.value)
+            }
+        }
+    }
+
     /// Record one frame that crossed an upgraded connection.
     ///
     /// Bounded per flow: a chatty socket would otherwise grow the flow, its snapshots,
