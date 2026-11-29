@@ -5,6 +5,7 @@ import NIOPosix
 import NIOEmbedded
 import NIOSSL
 import NIOHTTP2
+import NIOHPACK
 @testable import ProxyKit
 import CertKit
 
@@ -52,11 +53,74 @@ final class HTTP2EngineInteropTests: XCTestCase {
         defer { try? relay.finish(); try? peer.finish() }
 
         // SETTINGS and WINDOW_UPDATE belong to each leg's own connection; the middle
-        // must never carry them across or the two peers' flow control would mix.
+        // must never carry them across or the two peers' flow control would mix. PING
+        // is answered by each leg's own handler (#84), PRIORITY is advisory, and a
+        // PUSH_PROMISE is consumed: the capture refuses the push on the leg that
+        // received it and nothing about it may reach the other side.
         try relay.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .settings(.settings([]))))
         try relay.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .windowUpdate(windowSizeIncrement: 100)))
+        try relay.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(HTTP2PingData(), ack: false)))
+        try relay.writeInbound(HTTP2Frame(streamID: .rootStream, payload: .ping(HTTP2PingData(), ack: true)))
+        try relay.writeInbound(HTTP2Frame(
+            streamID: HTTP2StreamID(1),
+            payload: .pushPromise(.init(pushedStreamID: HTTP2StreamID(2), headers: HPACKHeaders()))
+        ))
+        try relay.writeInbound(HTTP2Frame(streamID: HTTP2StreamID(1), payload: .priority(.init(exclusive: false, dependency: .rootStream, weight: 16))))
 
-        XCTAssertNil(try peer.readOutbound(as: HTTP2Frame.self), "connection-level frames must not cross the middle")
+        XCTAssertNil(try peer.readOutbound(as: HTTP2Frame.self), "connection-level and push frames must not cross the middle")
+    }
+
+    /// Server-initiated stream IDs exist only because PUSH_PROMISE reserved them, and
+    /// the middle does not honor pushes (#84): the capture RSTs the promised stream on
+    /// the origin leg, and whatever the origin already had in flight for it is consumed
+    /// here instead of reaching the client leg's handler as traffic for a stream it
+    /// never heard of — the one way a push would break the connection.
+    func testRelayDropsServerInitiatedStreamFrames() throws {
+        let handler = HTTP2FrameRelay()
+        let relay = EmbeddedChannel(handler: handler)
+        let peer = EmbeddedChannel()
+        handler.peer = peer
+        defer { try? relay.finish(); try? peer.finish() }
+
+        var pushedHeaders = HPACKHeaders()
+        pushedHeaders.add(name: ":status", value: "200")
+        try relay.writeInbound(HTTP2Frame(
+            streamID: HTTP2StreamID(2),
+            payload: .headers(.init(headers: pushedHeaders, endStream: false))
+        ))
+        try relay.writeInbound(HTTP2Frame(
+            streamID: HTTP2StreamID(2),
+            payload: .data(.init(data: .byteBuffer(ByteBufferAllocator().buffer(capacity: 8)), endStream: true))
+        ))
+        try relay.writeInbound(HTTP2Frame(streamID: HTTP2StreamID(2), payload: .rstStream(.cancel)))
+
+        XCTAssertNil(try peer.readOutbound(as: HTTP2Frame.self), "frames on a server-initiated stream must not cross the middle")
+    }
+
+    /// Trailer HEADERS are stream frames like any other: they cross with their fields
+    /// and their END_STREAM intact, and the client leg's handler re-encodes them into
+    /// its own HPACK table (#84 — trailers must not be dropped on the way through).
+    func testRelayForwardsTrailerHeadersIntact() throws {
+        let handler = HTTP2FrameRelay()
+        let relay = EmbeddedChannel(handler: handler)
+        let peer = EmbeddedChannel()
+        handler.peer = peer
+        defer { try? relay.finish(); try? peer.finish() }
+
+        var trailers = HPACKHeaders()
+        trailers.add(name: "grpc-status", value: "0")
+        try relay.writeInbound(HTTP2Frame(
+            streamID: HTTP2StreamID(1),
+            payload: .headers(.init(headers: trailers, endStream: true))
+        ))
+
+        let relayed = try XCTUnwrap(peer.readOutbound(as: HTTP2Frame.self))
+        XCTAssertEqual(relayed.streamID, HTTP2StreamID(1))
+        guard case .headers(let payload) = relayed.payload else {
+            return XCTFail("expected the trailer HEADERS frame to cross the middle")
+        }
+        XCTAssertTrue(payload.endStream, "a trailer closes the stream; END_STREAM must survive")
+        XCTAssertEqual(payload.headers["grpc-status"].first, "0")
     }
 
     func testRelayObservesFramesWithoutAPeer() throws {
@@ -71,6 +135,65 @@ final class HTTP2EngineInteropTests: XCTestCase {
 
         XCTAssertEqual(observed.count, 1)
         XCTAssertEqual(observed.first?.streamID, HTTP2StreamID(3))
+    }
+
+    // MARK: - Flow-control discipline (#84)
+
+    /// The decode path runs two independent h2 connections whose inline handlers never
+    /// replenish their own receive windows. The replenisher grants received bytes back
+    /// in half-window batches so a body past the default 65535 bytes cannot stall the
+    /// stream — one grant per stream and one per connection once the threshold is hit.
+    func testReplenisherGrantsStreamAndConnectionWindowsInHalves() throws {
+        let replenisher = HTTP2WindowReplenisher()
+        let channel = EmbeddedChannel(handler: replenisher)
+        defer { _ = try? channel.finish() }
+
+        func dataFrame(_ streamID: Int, bytes: Int, endStream: Bool = false) -> HTTP2Frame {
+            var buffer = ByteBufferAllocator().buffer(capacity: bytes)
+            buffer.writeRepeatingByte(0x78, count: bytes)
+            return HTTP2Frame(streamID: HTTP2StreamID(streamID), payload: .data(.init(data: .byteBuffer(buffer), endStream: endStream)))
+        }
+
+        // Under the threshold: no grants.
+        try channel.writeInbound(dataFrame(1, bytes: 1024))
+        XCTAssertNil(try channel.readOutbound(as: HTTP2Frame.self), "no WINDOW_UPDATE before half the window is consumed")
+
+        // Crossing the threshold on stream 1: the stream is granted its bytes back and
+        // the connection window is granted the same amount.
+        try channel.writeInbound(dataFrame(1, bytes: 32 * 1024))
+        let streamGrant = try XCTUnwrap(channel.readOutbound(as: HTTP2Frame.self))
+        XCTAssertEqual(streamGrant.streamID, HTTP2StreamID(1))
+        guard case .windowUpdate(let streamIncrement) = streamGrant.payload else {
+            return XCTFail("expected a stream WINDOW_UPDATE")
+        }
+        XCTAssertEqual(streamIncrement, 32 * 1024 + 1024)
+        let connectionGrant = try XCTUnwrap(channel.readOutbound(as: HTTP2Frame.self))
+        XCTAssertEqual(connectionGrant.streamID, .rootStream)
+        guard case .windowUpdate(let connectionIncrement) = connectionGrant.payload else {
+            return XCTFail("expected a connection WINDOW_UPDATE")
+        }
+        XCTAssertEqual(connectionIncrement, 32 * 1024 + 1024)
+
+        // A stream that ended with its DATA must not be granted a stream window (that
+        // would be a protocol error on a closed stream); the connection still is.
+        try channel.writeInbound(dataFrame(1, bytes: 32 * 1024, endStream: true))
+        let connectionOnly = try XCTUnwrap(channel.readOutbound(as: HTTP2Frame.self))
+        XCTAssertEqual(connectionOnly.streamID, .rootStream)
+        XCTAssertNil(try channel.readOutbound(as: HTTP2Frame.self))
+
+        // A reset stream clears its pending bytes; nothing is granted to a dead stream.
+        try channel.writeInbound(dataFrame(3, bytes: 32 * 1024))
+        _ = try channel.readOutbound(as: HTTP2Frame.self) // stream grant
+        _ = try channel.readOutbound(as: HTTP2Frame.self) // connection grant
+        try channel.writeInbound(HTTP2Frame(streamID: HTTP2StreamID(3), payload: .rstStream(.cancel)))
+        XCTAssertNil(try channel.readOutbound(as: HTTP2Frame.self))
+        try channel.writeInbound(dataFrame(3, bytes: 32 * 1024))
+        let afterReset = try XCTUnwrap(channel.readOutbound(as: HTTP2Frame.self))
+        XCTAssertEqual(afterReset.streamID, HTTP2StreamID(3), "the stream was granted only the fresh bytes")
+        guard case .windowUpdate(let afterResetIncrement) = afterReset.payload else {
+            return XCTFail("expected a WINDOW_UPDATE")
+        }
+        XCTAssertEqual(afterResetIncrement, 32 * 1024, "the reset stream's pending bytes were dropped, not accumulated")
     }
 
     // MARK: - Roundtrip through the relay pair (real sockets, real peers)
@@ -131,6 +254,84 @@ final class HTTP2EngineInteropTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, output)
         XCTAssertTrue(output.contains("8 succeeded"), output)
         XCTAssertTrue(output.contains("0 failed"), output)
+    }
+
+    /// Trailers reach the client over the wire after re-encode. curl cannot show them,
+    /// so the client here is a second h2 implementation — NIO's own — driving the pair
+    /// the proxy wires: the origin's gRPC-style trailers are decoded on the origin leg,
+    /// relayed as frames, and re-encoded by the client leg's handler into its own HPACK
+    /// table (#84 — trailers must not be dropped on the way through).
+    func testTrailersSurviveReEncodeToTheClientLeg() throws {
+        let originCA = try CertificateAuthority(commonName: "ProxyKit Engine Origin CA")
+        let leaf = try originCA.makeLeafCertificate(forHost: "127.0.0.1")
+        let origin = try H2TestServer(
+            alpn: .h2Only,
+            mode: .grpc,
+            certificatePEM: leaf.certificatePEM,
+            privateKeyPEM: leaf.privateKeyPEM,
+            body: "trailers-payload"
+        )
+        let originPort = try origin.start()
+        defer { origin.stop() }
+
+        let engineCA = try CertificateAuthority(commonName: "ProxyKit Engine CA")
+        let engineLeaf = try engineCA.makeLeafCertificate(forHost: "127.0.0.1")
+        let engine = try RelayEngine(
+            certificatePEM: engineLeaf.certificatePEM,
+            privateKeyPEM: engineLeaf.privateKeyPEM,
+            clientALPN: ["h2"],
+            cleartextClientLeg: true,
+            originHost: "127.0.0.1",
+            originPort: originPort
+        )
+        let port = try engine.start()
+        defer { engine.stop() }
+
+        let collector = FrameCollector()
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        defer { try? group.syncShutdownGracefully() }
+        let client = try ClientBootstrap(group: group)
+            .channelInitializer { channel in
+                channel.pipeline.addHandler(NIOHTTP2Handler(mode: .client))
+                    .flatMap { channel.pipeline.addHandler(collector) }
+            }
+            .connect(host: "127.0.0.1", port: port).wait()
+        defer { try? client.close().wait() }
+
+        var request = HPACKHeaders()
+        request.add(name: ":method", value: "POST")
+        request.add(name: ":scheme", value: "https")
+        request.add(name: ":authority", value: "127.0.0.1")
+        request.add(name: ":path", value: "/trailers")
+        client.writeAndFlush(HTTP2Frame(
+            streamID: HTTP2StreamID(1),
+            payload: .headers(.init(headers: request, endStream: false))
+        ), promise: nil)
+        var body = client.allocator.buffer(capacity: 16)
+        body.writeString("request-body")
+        client.writeAndFlush(HTTP2Frame(
+            streamID: HTTP2StreamID(1),
+            payload: .data(.init(data: .byteBuffer(body), endStream: true))
+        ), promise: nil)
+
+        // The origin answers with HEADERS, DATA, then trailer HEADERS on stream 1. The
+        // last of those is what must arrive here with END_STREAM set.
+        let deadline = Date().addingTimeInterval(5)
+        var sawTrailers: HTTP2Frame?
+        while Date() < deadline, sawTrailers == nil {
+            sawTrailers = collector.frames.last { frame in
+                guard frame.streamID == HTTP2StreamID(1) else { return false }
+                if case .headers(let payload) = frame.payload, payload.endStream { return true }
+                return false
+            }
+            if sawTrailers == nil { Thread.sleep(forTimeInterval: 0.05) }
+        }
+        let trailers = try XCTUnwrap(sawTrailers, "the client leg must receive a closing HEADERS (trailers) frame")
+        guard case .headers(let payload) = trailers.payload else {
+            return XCTFail("expected HEADERS")
+        }
+        XCTAssertTrue(payload.endStream)
+        XCTAssertEqual(payload.headers["grpc-status"].first, "0", "the re-encoded trailer must carry its field")
     }
 
     /// `nghttpd` — the nghttp2 origin server — sits behind the engine pair as an
@@ -407,5 +608,26 @@ final class HTTP2EngineInteropTests: XCTestCase {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return CurlResult(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
+    }
+}
+
+/// Records every frame the client leg decodes, so a test can assert on what actually
+/// arrived over the wire rather than on what the origin sent.
+private final class FrameCollector: ChannelInboundHandler {
+    typealias InboundIn = HTTP2Frame
+
+    private let lock = NSLock()
+    private var collected: [HTTP2Frame] = []
+
+    var frames: [HTTP2Frame] {
+        lock.lock(); defer { lock.unlock() }
+        return collected
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let frame = unwrapInboundIn(data)
+        lock.lock()
+        collected.append(frame)
+        lock.unlock()
     }
 }

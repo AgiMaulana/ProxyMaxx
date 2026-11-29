@@ -1,0 +1,95 @@
+# HTTP/2 in ProxyMaxx
+
+HTTP/2 support shipped in six phases ([epic #85](https://github.com/AgiMaulana/ProxyMaxx/issues/85)):
+ALPN plumbing, the SwiftNIO engine layer, decode-only capture, tooling parity (Map Local,
+cURL), and hardening + rollout. This document describes the behavior as of Phase 5 (#84).
+
+## What you see
+
+When a client and an origin negotiate h2 through an intercepted tunnel, the connection is
+decoded into **one flow per stream**: `:method`/`:scheme`/`:authority`/`:path` become the
+request fields, `:status` becomes the response, DATA frames become bodies, and trailers
+(such as gRPC's `grpc-status`) fold into the header list. Every flow is tagged
+`HTTP/2`, and the existing UI, CLI, session log, rules, and cURL generation work on
+those flows unchanged. cURL generated from an h2 flow includes `--http2` so the replay
+does not silently downgrade.
+
+The capture caps match HTTP/1.1 (`maxCapturedResponseBodyBytes` for regular responses,
+`streamingBodyCaptureBytes` for detected streaming media, `maxCapturedRequestBodyBytes`
+for uploads). A body larger than its cap is truncated **in capture only** — the client
+still receives every byte.
+
+## The flag
+
+`http2DecodingEnabled` is **on by default**. Turning it off restores the Phase 1
+behavior: h2 tunnels are relayed verbatim and captured as a single connection-level
+flow whose head is the RFC 7540 § 3.5 preface (`PRI * HTTP/2.0`), bodies opaque.
+
+- **App**: Settings → Proxy → "Decode HTTP/2 streams" (applies on the next proxy start).
+- **CLI**: `proxymaxx-cli serve --http2 | --no-http2` (default on; `--no-http2` notes it).
+
+## Edge-frame behavior
+
+| Frame | Behavior |
+|---|---|
+| `SETTINGS`, `WINDOW_UPDATE`, `PRIORITY`, `PING` | Consumed per leg; the middle negotiates flow control independently with each side and answers `PING` via each leg's own handler. Never relayed. |
+| `GOAWAY` | Relayed across the middle so the client drains gracefully; streams above the sender's `lastStreamID` are failed immediately with a named `GOAWAY` error instead of hanging until the socket dies. |
+| `PUSH_PROMISE` | Refused, not honored: the promised stream is reset on the origin leg, the push's frames are consumed at the origin relay, and nothing about the push reaches the client leg. The connection stays usable (one diagnostic per connection). |
+| `RST_STREAM` | Relayed; the captured flow fails with "h2 stream reset by client/origin" and is terminal. |
+| Trailers (`HEADERS` + `END_STREAM`) | Folded into the captured request/response headers and relayed; the client leg's handler re-encodes them into its own HPACK table. `te: trailers` (required by gRPC) is preserved in capture. |
+
+## Flow control
+
+The decode path runs **two independent h2 connections**, and the middle's inline
+`NIOHTTP2Handler`s never replenish their own receive windows (that is the stream
+multiplexer's job, which the proxy does not use). `HTTP2WindowReplenisher` sits on each
+leg and grants received DATA bytes back in halves of the default window — per stream
+while it is open, and per connection always — so bodies beyond the initial 65535 bytes
+cannot stall. Without it, any transfer past the default window hung forever; the byte
+pass-through path never had the problem because there the client and origin share one
+end-to-end h2 connection whose `WINDOW_UPDATE`s cross verbatim.
+
+## Memory
+
+A stream is dropped from the capture dictionary the moment it completes — what it
+captured was emitted, so a connection that lives for hours does not accumulate one
+recorder per request it ever carried. Streams answered by a Map Local rule keep only
+their ID behind, so a late client reset for a stream the origin never saw is swallowed
+instead of relayed into a protocol error there.
+
+## Performance gates
+
+`Tests/ProxyKitTests/HTTP2PerformanceGateTests.swift` pins the acceptance thresholds
+that gated the default-on rollout, in the style of the capture performance phases
+(`docs/capture-performance.md`):
+
+```
+swift test --filter HTTP2PerformanceGateTests
+```
+
+- Client receives every byte while capture stays capped (4 MiB streaming video →
+  ≤ 256 KiB captured; 9 MiB JSON → exactly the 8 MiB cap).
+- Emissions stay bounded (capped stream ≤ 10 snapshots; 16-stream multiplexed burst
+  within a per-stream budget; request DATA frames ride the emit throttle).
+- No stuck streams (30 sequential requests on one tunnel all complete; a 2 MiB upload
+  completes under flow control).
+
+## Browser interop matrix
+
+Verified through the engine with decode on, sessions read from `session.ndjson`:
+
+| Client | Origins | Result |
+|---|---|---|
+| `curl --http2` (8.7.1) | google.com, github.com, api.github.com, wikipedia.org, httpbin.org | h2 negotiated, all flows decoded with correct status |
+| Chrome (headless) | github.com, api.github.com | h2 flows decoded; pages render through the MITM |
+| Firefox (headless, profile proxy + enterprise roots) | api.github.com + Mozilla background services | 8 h2 flows decoded; a mid-session client GOAWAY failed its in-flight flow with the GOAWAY diagnostic instead of hanging |
+| Safari | — | Attempted via the system proxy on this host's active (VPN) service and underlying link; macOS scoped proxy settings did not propagate to Safari, so no traffic reached the engine. Verify manually on a non-VPN machine: Settings → Proxy on, then browse major sites and confirm `HTTP/2` rows. |
+
+nghttp2.org was excluded from the matrix because its httpbin backend returned 502
+directly at the time of testing (not a proxy issue).
+
+## Out of scope (per the epic)
+
+Client-leg h2 (the proxy as an h2 server to local clients), WebSocket over h2 extended
+CONNECT (RFC 8441), h2c cleartext prior-knowledge, and UI per-stream grouping for
+multiplexed connections.

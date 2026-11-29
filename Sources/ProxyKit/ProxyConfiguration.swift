@@ -30,9 +30,11 @@ public struct ProxyConfiguration: Sendable {
     public var connectTimeoutSeconds: Int
     /// Time allowed for an upstream response to complete.
     public var requestTimeoutSeconds: Int
-    /// Decode intercepted HTTP/2 into per-stream flows (#82). Off by default: without it,
-    /// h2 tunnels are relayed verbatim and captured only as connection-level flows with
-    /// opaque bodies (Phase 1, #80).
+    /// Decode intercepted HTTP/2 into per-stream flows (#82). Default on since the
+    /// Phase 5 rollout (#84): the hardening gates (edge frames, caps parity, emit
+    /// budgets, browser interop) passed with the decode path live. Explicitly turning
+    /// it off restores the Phase 1 behavior, where h2 tunnels are relayed verbatim and
+    /// captured only as connection-level flows with opaque bodies.
     public var http2DecodingEnabled: Bool
 
     public init(
@@ -47,7 +49,7 @@ public struct ProxyConfiguration: Sendable {
         liveBodyEmitBytes: Int = 512 * 1024,
         connectTimeoutSeconds: Int = 15,
         requestTimeoutSeconds: Int = 120,
-        http2DecodingEnabled: Bool = false
+        http2DecodingEnabled: Bool = true
     ) {
         self.host = host
         self.port = port

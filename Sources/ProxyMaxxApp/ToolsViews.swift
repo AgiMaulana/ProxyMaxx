@@ -428,6 +428,7 @@ struct SettingsView: View {
             proxyState
             listenAddressRow
             portFields
+            http2DecodingRow
             // Ports are applied by the engine when it starts, so the hint appears only
             // while that is true of the current state.
             Text(model.isRunning ? "settings.portsRunningHint" : "settings.portHint")
@@ -456,6 +457,24 @@ struct SettingsView: View {
                 )
             }
         }
+    }
+
+    /// HTTP/2 stream decoding, off only when someone needs the opaque byte relay back.
+    /// The engine reads the value when it starts, so the hint text says when it applies.
+    private var http2DecodingRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: $model.http2DecodingEnabled) {
+                Text("settings.http2Decoding")
+            }
+            .toggleStyle(.switch)
+            Text("settings.http2DecodingHelp")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .background(.background, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary))
     }
 
     /// The state word is the card's headline, because "is it running?" is the question the

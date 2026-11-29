@@ -19,6 +19,14 @@ import RuleKit
 /// reaching the origin, and a synthesized response — correct h2 framing, a
 /// `Content-Length` that matches the DATA the proxy actually sends — is written onto
 /// the client leg after the rule's delay.
+///
+/// Hardening (#84): GOAWAY closes out the streams the sender refused instead of leaving
+/// them hanging until the connection dies; a server push is refused on the origin leg
+/// (`RST_STREAM` for the promised stream) and its frames never reach the client leg,
+/// which never saw the `PUSH_PROMISE`; and a stream is dropped from the dictionary the
+/// moment it completes, so a long-lived connection does not accumulate one recorder per
+/// request it ever carried. The recorders are what hold bodies, and the flows they
+/// emitted are already out of this object.
 final class HTTP2StreamCapture: @unchecked Sendable {
     private struct Stream {
         let recorder: FlowRecorder
@@ -32,6 +40,14 @@ final class HTTP2StreamCapture: @unchecked Sendable {
 
     private let lock = NSLock()
     private var streams: [HTTP2StreamID: Stream] = [:]
+    /// Streams this connection answered from a Map Local rule, kept after completion:
+    /// a late reset the client sends for such a stream must never reach the origin,
+    /// which never saw the stream at all. Client stream IDs only grow, so the set stays
+    /// small on any real connection and is cleared when the connection ends.
+    private var locallyServedStreamIDs: Set<HTTP2StreamID> = []
+    /// Set once a server push has been refused; the diagnostic names the first one only,
+    /// so a push-happy origin cannot flood the log.
+    private var hasRefusedPush = false
     private let target: (host: String, port: Int)
     private let configuration: ProxyConfiguration
     private let clientApp: ClientApp?
@@ -42,9 +58,20 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// Bound once the client leg's pipeline is live; frames written here are encoded
     /// by the leg's `NIOHTTP2Handler`. Guarded by `lock`.
     private var sendToClient: ((HTTP2Frame) -> Void)?
+    /// Bound once the origin leg is live; used to refuse server pushes on the leg that
+    /// received them. Guarded by `lock`.
+    private var sendToOrigin: ((HTTP2Frame) -> Void)?
     private var clientEventLoop: EventLoop?
 
     private let allocator = ByteBufferAllocator()
+
+    /// How many streams the capture currently holds state for. Exposure is for the
+    /// hardening fixtures (#84): the promise they pin is that a completed stream leaves
+    /// no recorder behind.
+    var trackedStreamCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return streams.count
+    }
 
     init(
         target: (host: String, port: Int),
@@ -74,6 +101,15 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         clientEventLoop = channel.eventLoop
     }
 
+    /// Bind the origin leg so a refused server push can be answered with an
+    /// `RST_STREAM` on the leg that received it. Binding happens before reads resume on
+    /// the client leg, and an origin cannot push before some client request exists, so
+    /// every `PUSH_PROMISE` arrives after this is set.
+    func bindOriginWriter(channel: Channel) {
+        lock.lock(); defer { lock.unlock() }
+        sendToOrigin = { frame in channel.writeAndFlush(NIOAny(frame), promise: nil) }
+    }
+
     // MARK: - Frame observation
 
     /// A frame decoded from the client leg: request heads, bodies, trailers, resets.
@@ -92,6 +128,12 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                 stream.recorder.fail("h2 stream reset by client")
                 stream.isComplete = true
             }
+            evictIfComplete(frame.streamID)
+        case .goAway(let goAway):
+            // The client is shutting down the connection: it will not process anything
+            // above `lastStreamID`. Those streams can never finish now, so they are
+            // closed out immediately instead of hanging until the sockets die.
+            failStreamsAbove(goAway.lastStreamID, reason: "h2 GOAWAY from client (\(goAway.errorCode)): stream not processed")
         default:
             break
         }
@@ -111,12 +153,20 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                     stream.isComplete = true
                 }
             }
+            if data.endStream {
+                evictIfComplete(frame.streamID)
+            }
         case .rstStream:
             lock.lock(); defer { lock.unlock() }
             withOpenStream(frame.streamID) { stream in
                 stream.recorder.fail("h2 stream reset by origin")
                 stream.isComplete = true
             }
+            evictIfComplete(frame.streamID)
+        case .goAway(let goAway):
+            failStreamsAbove(goAway.lastStreamID, reason: "h2 GOAWAY from origin (\(goAway.errorCode)): stream not processed")
+        case .pushPromise(let pushPromise):
+            refusePush(pushPromise.pushedStreamID)
         default:
             break
         }
@@ -132,9 +182,52 @@ final class HTTP2StreamCapture: @unchecked Sendable {
             stream.recorder.fail(reason)
         }
         streams.removeAll()
+        locallyServedStreamIDs.removeAll()
     }
 
     // MARK: - Stream bookkeeping
+
+    /// Fail every tracked stream above `lastStreamID` and drop it — a stream the
+    /// GOAWAY sender refuses can neither finish nor carry more traffic, and keeping its
+    /// recorder alive would only leak it until the connection dies.
+    private func failStreamsAbove(_ lastStreamID: HTTP2StreamID, reason: String) {
+        lock.lock(); defer { lock.unlock() }
+        for (streamID, stream) in streams where streamID > lastStreamID {
+            stream.recorder.fail(reason)
+            streams.removeValue(forKey: streamID)
+        }
+    }
+
+    /// A completed stream leaves the dictionary: what it captured was emitted already,
+    /// and a connection that lives for hours (a browser session, a gRPC channel)
+    /// otherwise accumulates one recorder per request it ever carried (#84). Locally
+    /// served streams leave their ID behind instead, so a late client reset for a
+    /// stream the origin never saw is swallowed rather than relayed into a protocol
+    /// error there.
+    private func evictIfComplete(_ streamID: HTTP2StreamID) {
+        guard let stream = streams[streamID], stream.isComplete else { return }
+        if stream.isLocallyServed {
+            locallyServedStreamIDs.insert(streamID)
+        }
+        streams.removeValue(forKey: streamID)
+    }
+
+    /// Refuse a server push: the promised stream gets an `RST_STREAM` on the origin leg
+    /// so the origin stops encoding it, and every frame for it is consumed at the
+    /// origin relay (the relay drops server-initiated stream frames outright). Nothing
+    /// about the push ever reaches the client leg, whose handler never saw the
+    /// `PUSH_PROMISE` — the one way a push would break the connection (#84).
+    private func refusePush(_ pushedStreamID: HTTP2StreamID) {
+        lock.lock()
+        let send = sendToOrigin
+        let announce = !hasRefusedPush
+        hasRefusedPush = true
+        lock.unlock()
+        send?(HTTP2Frame(streamID: pushedStreamID, payload: .rstStream(.refusedStream)))
+        if announce {
+            onDiagnostic?("h2 server push from origin refused (stream \(pushedStreamID)); connection preserved")
+        }
+    }
 
     private func observeClientHeaders(_ streamID: HTTP2StreamID, _ headers: HTTP2Frame.FramePayload.Headers) {
         lock.lock(); defer { lock.unlock() }
@@ -187,11 +280,22 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     }
 
     /// Whether a client-leg frame crosses to the origin. The frames of a locally
-    /// served stream stay on this side — the request must never reach the origin.
+    /// served stream stay on this side — the request must never reach the origin — both
+    /// while the stream is live and after it completed, when the entry itself is gone.
     func shouldRelayClientFrame(_ frame: HTTP2Frame) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        if locallyServedStreamIDs.contains(frame.streamID) { return false }
         guard let stream = streams[frame.streamID] else { return true }
         return !stream.isLocallyServed
+    }
+
+    /// Whether an origin-leg frame crosses to the client. Server-initiated streams
+    /// exist only as pushes (PUSH_PROMISE reserves an even ID the client leg has never
+    /// heard of), and this relay does not honor pushes (#84): their frames are consumed
+    /// here instead of crashing the client leg's handler with traffic for an unknown
+    /// stream. Everything else crosses.
+    func shouldRelayOriginFrame(_ frame: HTTP2Frame) -> Bool {
+        !frame.streamID.isServerInitiated
     }
 
     private func observeOriginHeaders(_ streamID: HTTP2StreamID, _ headers: HTTP2Frame.FramePayload.Headers) {
@@ -221,6 +325,9 @@ final class HTTP2StreamCapture: @unchecked Sendable {
             stream.isComplete = true
         }
         streams[streamID] = stream
+        if headers.endStream {
+            evictIfComplete(streamID)
+        }
     }
 
     /// Run `body` only for a stream that is open, keeping the completion flag in sync.
@@ -303,6 +410,12 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         var recorded = response
         recorded.httpVersion = "HTTP/2"
         recorder.serveLocal(recorded, source: resolution.sourceDescription, delay: resolution.delay)
+
+        // The stream is done; drop the recorder and keep only the ID that tells the
+        // relay this stream's late frames stay on this side of the middle.
+        lock.lock()
+        evictIfComplete(streamID)
+        lock.unlock()
     }
 
     // MARK: - Message mapping

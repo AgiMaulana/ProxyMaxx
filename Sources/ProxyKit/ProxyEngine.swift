@@ -27,6 +27,7 @@ public final class ProxyEngine: @unchecked Sendable {
         static let relay = "proxymaxx.relay"
         static let webSocket = "proxymaxx.websocket"
         static let http2 = "proxymaxx.http2"
+        static let http2Windows = "proxymaxx.http2-windows"
         static let clientHello = "proxymaxx.client-hello"
         static let alpnObserve = "proxymaxx.alpn-observe"
         static let upstream = "proxymaxx.upstream"
@@ -661,12 +662,21 @@ public final class ProxyEngine: @unchecked Sendable {
         )
         let originTap = HTTP2FrameRelay(
             onFrame: { [capture] frame in capture.observeOriginFrame(frame) },
+            shouldRelay: { [capture] frame in capture.shouldRelayOriginFrame(frame) },
             onEnded: { [capture] in capture.connectionEnded("h2 connection closed before every stream completed") },
             onError: { [capture] error in capture.connectionEnded("h2 connection error: \(error)") }
         )
         return probeUpstreamALPN(target: target) { upstream in
             upstream.pipeline.addHandler(NIOHTTP2Handler(mode: .client), name: HandlerName.http2)
+                .flatMap { upstream.pipeline.addHandler(HTTP2WindowReplenisher(), name: HandlerName.http2Windows) }
                 .flatMap { upstream.pipeline.addHandler(originTap, name: HandlerName.relay) }
+                .flatMap {
+                    // Bound before reads resume on the client leg, and an origin cannot
+                    // push before some client request exists, so every PUSH_PROMISE
+                    // arrives after the writer that refuses it is in place.
+                    capture.bindOriginWriter(channel: upstream)
+                    return upstream.eventLoop.makeSucceededVoidFuture()
+                }
         }.flatMap { probe, negotiated -> EventLoopFuture<Void> in
             guard let probe, negotiated == "h2" else {
                 return self.fallbackToHTTP1(
@@ -830,10 +840,15 @@ public final class ProxyEngine: @unchecked Sendable {
             return self.resumeTunnel(channel: channel, sniffer: sniffer, sslContext: context, host: target.host) { clientChannel, sslHandler in
                 let pipeline = clientChannel.pipeline
                 let h2Handler = NIOHTTP2Handler(mode: .server)
+                let replenisher = HTTP2WindowReplenisher()
+                // Inbound order is h2 → replenisher → tap: the replenisher answers this
+                // leg's own receive windows, and its WINDOW_UPDATE writes ride back
+                // through the h2 handler below it.
                 return pipeline.removeHandler(name: HandlerName.frontend)
                     .flatMap { pipeline.addHandler(clientObserver, name: HandlerName.alpnObserve, position: .after(sslHandler)) }
                     .flatMap { pipeline.addHandler(h2Handler, name: HandlerName.http2, position: .after(clientObserver)) }
-                    .flatMap { pipeline.addHandler(clientTap, name: HandlerName.relay, position: .after(h2Handler)) }
+                    .flatMap { pipeline.addHandler(replenisher, name: HandlerName.http2Windows, position: .after(h2Handler)) }
+                    .flatMap { pipeline.addHandler(clientTap, name: HandlerName.relay, position: .after(replenisher)) }
                     .flatMap {
                         // The writer binds before reads resume, so no request HEADERS can
                         // arrive ahead of it and a Map Local match is always servable.

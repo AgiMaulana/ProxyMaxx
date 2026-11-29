@@ -63,7 +63,7 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
         let frame = unwrapInboundIn(data)
         onFrame?(frame)
         guard shouldRelay?(frame) ?? true else { return }
-        if Self.isRelayable(frame.payload), let peer = peerChannel {
+        if Self.isRelayable(frame), let peer = peerChannel {
             peer.writeAndFlush(NIOAny(frame), promise: nil)
         }
     }
@@ -80,10 +80,15 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
     }
 
     /// Frames that belong to a stream (or tear one down) cross the middle; everything
-    /// connection-level stays between each leg and its own peer.
-    private static func isRelayable(_ payload: HTTP2Frame.FramePayload) -> Bool {
-        switch payload {
-        case .headers, .data, .rstStream, .goAway: return true
+    /// connection-level stays between each leg and its own peer. Frames on a
+    /// server-initiated stream ID never cross in either direction: such IDs exist only
+    /// because `PUSH_PROMISE` reserved them, and the middle does not honor pushes (#84)
+    /// — the capture refuses the push on the leg that received it, and these frames are
+    /// consumed here instead of reaching the other leg's handler as traffic for a
+    /// stream it never heard of.
+    private static func isRelayable(_ frame: HTTP2Frame) -> Bool {
+        switch frame.payload {
+        case .headers, .data, .rstStream, .goAway: return !frame.streamID.isServerInitiated
         default: return false
         }
     }

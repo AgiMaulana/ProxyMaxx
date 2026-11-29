@@ -13,6 +13,8 @@ final class FlowRecorder: @unchecked Sendable {
     private let configuration: ProxyConfiguration
     private var bodyEmitsStopped = false
     private var totalResponseBodyBytes = 0
+    private var lastRequestBodyEmit: Date
+    private var requestBodyEmitsStopped = false
 
     /// Minimum interval between body-driven emissions to avoid flooding the UI.
     private let bodyEmitInterval: TimeInterval = 0.25
@@ -32,6 +34,7 @@ final class FlowRecorder: @unchecked Sendable {
         self.configuration = configuration
         self.onEmit = onEmit
         self.lastBodyEmit = Date()
+        self.lastRequestBodyEmit = Date()
         if self.flow.request.body.count > configuration.maxCapturedRequestBodyBytes {
             self.flow.request.body = self.flow.request.body.prefix(configuration.maxCapturedRequestBodyBytes)
             self.flow.requestBodyTruncated = true
@@ -193,8 +196,16 @@ final class FlowRecorder: @unchecked Sendable {
 
     /// Record request DATA frame bytes from an h2 stream (#82), capped like the
     /// HTTP/1.1 request capture.
+    ///
+    /// h2 DATA frames arrive one by one, so a long upload would emit a snapshot per
+    /// frame if every append released one. Body-driven emissions therefore ride the
+    /// same throttle as the response side (#84): a frame emits when 0.25 s have passed
+    /// since the last one, when the capture cap is hit (and then stops for good), and
+    /// `complete`/`fail` always release the final snapshot. The cap itself is the h1
+    /// `maxCapturedRequestBodyBytes`; nothing past it is retained.
     func appendRequestBody(_ data: Data) {
         guard !data.isEmpty else { return }
+        let now = Date()
         lock.lock()
         var request = flow.request
         let currentCount = request.body.count
@@ -211,9 +222,24 @@ final class FlowRecorder: @unchecked Sendable {
         } else {
             flow.requestBodyTruncated = true
         }
+
+        var shouldEmit = false
+        if !requestBodyEmitsStopped {
+            if flow.requestBodyTruncated == true {
+                shouldEmit = true
+                requestBodyEmitsStopped = true
+                lastRequestBodyEmit = now
+            } else if now.timeIntervalSince(lastRequestBodyEmit) >= bodyEmitInterval {
+                shouldEmit = true
+                lastRequestBodyEmit = now
+            }
+        }
         let snapshot = flow
         lock.unlock()
-        onEmit(snapshot)
+
+        if shouldEmit {
+            onEmit(snapshot)
+        }
     }
 
     /// Fold h2 request trailers (#82) into the captured request headers.

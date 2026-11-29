@@ -25,15 +25,24 @@ extension FlowKit.HTTPHeaders {
     /// The pseudo-headers (`:method`, `:path`, …) are consumed by the mapping into the
     /// request/response fields, and the connection-framing headers h2 forbids
     /// (RFC 7540 § 8.1.2.2) are dropped — `Transfer-Encoding` in particular, whose
-    /// chunked framing has no meaning when DATA frames already carry the length.
+    /// chunked framing has no meaning when DATA frames already carry the length. The
+    /// one exception is `te: trailers`, which § 8.1.2.2 explicitly allows in a request
+    /// and which gRPC requires: dropping it would hide what the client actually sent
+    /// and produce a replay (`CodeGenKit`) the origin rejects.
     init(hpack headers: HPACKHeaders) {
         var entries: [Header] = []
         entries.reserveCapacity(headers.count)
         for header in headers where !header.name.hasPrefix(":") {
-            if HTTP2ForbiddenHeaders.contains(header.name.lowercased()) { continue }
+            let name = header.name.lowercased()
+            if HTTP2ForbiddenHeaders.contains(name), !Self.isAllowedTeHeader(name: name, value: header.value) { continue }
             entries.append(Header(name: header.name, value: header.value))
         }
         self.init(entries)
+    }
+
+    /// `te` survives capture only as the value h2 permits (`trailers`, case-insensitive).
+    private static func isAllowedTeHeader(name: String, value: String) -> Bool {
+        name == "te" && value.lowercased() == "trailers"
     }
 }
 
