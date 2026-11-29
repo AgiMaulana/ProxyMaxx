@@ -25,6 +25,10 @@ enum FlowFormat {
         var responseBytes: Int
         var contentType: String?
         var clientApp: String?
+        /// The h2 tunnel the flow rode, when the engine decoded one (#96). Nil on
+        /// HTTP/1.1 traffic, and omitted from the line entirely so older parsers see no
+        /// change.
+        var connection: Int?
         var request: FullMessage?
         var response: FullMessage?
         var webSocketMessages: [WebSocketLine]?
@@ -69,6 +73,7 @@ enum FlowFormat {
             responseBytes: flow.responseBytes,
             contentType: flow.response?.contentType?.essence,
             clientApp: flow.clientApp?.name,
+            connection: flow.connectionID,
             request: nil,
             response: nil,
             webSocketMessages: nil

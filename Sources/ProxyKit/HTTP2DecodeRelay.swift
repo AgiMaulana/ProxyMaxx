@@ -52,6 +52,10 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     private let configuration: ProxyConfiguration
     private let clientApp: ClientApp?
     private let clientAddress: String?
+    /// The engine's number for the tunnel this capture observes. Every flow the capture
+    /// emits carries it, so the streams one connection multiplexed group together in the
+    /// UI (#96). Nil in fixtures and decoders that never knew the tunnel's number.
+    private let connectionID: Int?
     private let localResolution: ((HTTPRequest) -> MapLocalOutcome?)?
     private let onDiagnostic: ((String) -> Void)?
     private let onEmit: (Flow) -> Void
@@ -78,6 +82,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         configuration: ProxyConfiguration,
         clientApp: ClientApp?,
         clientAddress: String?,
+        connectionID: Int? = nil,
         localResolution: ((HTTPRequest) -> MapLocalOutcome?)? = nil,
         onDiagnostic: ((String) -> Void)? = nil,
         onEmit: @escaping (Flow) -> Void
@@ -86,6 +91,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         self.configuration = configuration
         self.clientApp = clientApp
         self.clientAddress = clientAddress
+        self.connectionID = connectionID
         self.localResolution = localResolution
         self.onDiagnostic = onDiagnostic
         self.onEmit = onEmit
@@ -249,7 +255,8 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                     timing: timing,
                     isIntercepted: true,
                     clientApp: clientApp,
-                    clientAddress: clientAddress
+                    clientAddress: clientAddress,
+                    connectionID: connectionID
                 ),
                 configuration: configuration,
                 onEmit: onEmit

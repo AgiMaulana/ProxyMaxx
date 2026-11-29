@@ -86,8 +86,9 @@ enum FlowsCommand {
 
     // MARK: - Flag parsing
 
-    /// Build the same `FlowFilter` the app builds from its filter bar. Host, app, pinned
-    /// and saved all describe one sidebar choice, so at most one may be given.
+    /// Build the same `FlowFilter` the app builds from its filter bar. Host, app,
+    /// connection, pinned and saved all describe one sidebar choice, so at most one may
+    /// be given.
     private static func makeFilter(_ arguments: Arguments) throws -> FlowFilter {
         var filter = FlowFilter()
         if let text = arguments.value("filter") { filter.text = text }
@@ -102,10 +103,16 @@ enum FlowsCommand {
         var choices: [(flag: String, selection: SidebarSelection)] = []
         if let host = arguments.value("host") { choices.append(("--host", .domain(host))) }
         if let app = arguments.value("app") { choices.append(("--app", .app(app))) }
+        if let connection = arguments.value("connection") {
+            guard let id = Int(connection), id > 0 else {
+                throw CLIError("--connection must be a positive connection number")
+            }
+            choices.append(("--connection", .connection(id)))
+        }
         if arguments.has("pinned") { choices.append(("--pinned", .pinned)) }
         if arguments.has("saved") { choices.append(("--saved", .saved)) }
         guard choices.count <= 1 else {
-            throw CLIError("choose at most one of --host, --app, --pinned, --saved")
+            throw CLIError("choose at most one of --host, --app, --connection, --pinned, --saved")
         }
         if let choice = choices.first { filter.sidebarSelection = choice.selection }
         return filter
