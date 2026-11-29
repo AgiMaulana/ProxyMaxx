@@ -52,6 +52,10 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     private let configuration: ProxyConfiguration
     private let clientApp: ClientApp?
     private let clientAddress: String?
+    /// Whether the traffic was TLS-intercepted. False marks the h2c tunnel (#99): its
+    /// streams are decoded in full visibility, but no TLS was ever terminated — the
+    /// capture tag that separates them from the MITM leg's flows.
+    private let isIntercepted: Bool
     /// The engine's number for the tunnel this capture observes. Every flow the capture
     /// emits carries it, so the streams one connection multiplexed group together in the
     /// UI (#96). Nil in fixtures and decoders that never knew the tunnel's number.
@@ -83,6 +87,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         clientApp: ClientApp?,
         clientAddress: String?,
         connectionID: Int? = nil,
+        isIntercepted: Bool = true,
         localResolution: ((HTTPRequest) -> MapLocalOutcome?)? = nil,
         onDiagnostic: ((String) -> Void)? = nil,
         onEmit: @escaping (Flow) -> Void
@@ -92,6 +97,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         self.clientApp = clientApp
         self.clientAddress = clientAddress
         self.connectionID = connectionID
+        self.isIntercepted = isIntercepted
         self.localResolution = localResolution
         self.onDiagnostic = onDiagnostic
         self.onEmit = onEmit
@@ -253,7 +259,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                 flow: Flow(
                     request: request,
                     timing: timing,
-                    isIntercepted: true,
+                    isIntercepted: isIntercepted,
                     clientApp: clientApp,
                     clientAddress: clientAddress,
                     connectionID: connectionID

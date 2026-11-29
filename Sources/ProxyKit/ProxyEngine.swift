@@ -41,6 +41,12 @@ public final class ProxyEngine: @unchecked Sendable {
     private let policyLock = NSLock()
     private var _sslProxyingPolicy: SSLProxyingPolicy = .decryptAll
 
+    /// How long the origin side of an undecided tunnel waits, once the origin speaks,
+    /// for a client that has sent nothing (#99). Long enough that a busy h2c client is
+    /// not mistaken for a banner-first protocol; short enough that a banner-first
+    /// tunnel barely notices the hold.
+    private static let originReleaseGraceMilliseconds = 250
+
     /// Decides which hosts are decrypted (MITM'd) and which are tunnelled opaquely.
     /// Safe to mutate from any thread.
     public var sslProxyingPolicy: SSLProxyingPolicy {
@@ -980,12 +986,31 @@ public final class ProxyEngine: @unchecked Sendable {
         }
     }
 
-    /// Relay the tunnel without decrypting it, for hosts excluded from SSL Proxying.
+    /// Relay the tunnel without decrypting it, for hosts excluded from SSL Proxying and
+    /// SOCKS5 targets that did not announce TLS.
+    ///
+    /// With h2 decoding on, the tunnel is classified first (#99): the client's first
+    /// bytes decide between the h2c decode path and the plain relay, per connection,
+    /// exactly as the direct listener sniffs for its preface (#98). With decoding off
+    /// the relay runs verbatim, as it always has.
     @discardableResult
     func beginOpaqueTunnel(
         channel: Channel,
         target: (host: String, port: Int),
-        replay: @escaping () -> ByteBuffer? = { nil }
+        replay: @escaping () -> ByteBuffer? = { nil },
+        clientApp: ClientApp? = nil
+    ) -> EventLoopFuture<Void> {
+        guard configuration.http2DecodingEnabled else {
+            return beginVerbatimOpaqueTunnel(channel: channel, target: target, replay: replay)
+        }
+        return beginSniffedOpaqueTunnel(channel: channel, target: target, replay: replay, clientApp: clientApp)
+    }
+
+    /// The opaque relay as it has always run: both ends piped verbatim, nothing captured.
+    private func beginVerbatimOpaqueTunnel(
+        channel: Channel,
+        target: (host: String, port: Int),
+        replay: @escaping () -> ByteBuffer?
     ) -> EventLoopFuture<Void> {
         let pipeline = channel.pipeline
         let clientRelay = TunnelRelayHandler()
@@ -1017,6 +1042,241 @@ public final class ProxyEngine: @unchecked Sendable {
             }
         }
         return chain
+    }
+
+    /// The classified opaque tunnel (#99): the client's first bytes decide between the
+    /// h2c decode path and the plain relay.
+    ///
+    /// The client side is wired — and reads resumed — before the origin's bytes can
+    /// matter, and the dial runs concurrently with the classification: a prior-knowledge
+    /// preface is recognized the moment it arrives, while the dial is still in flight,
+    /// so the decision is settled long before an origin that speaks on accept could
+    /// send a byte. A client held silent until after the dial — reads pause during
+    /// tunnel setup — would otherwise lose that race routinely. A tunnel whose protocol
+    /// never gets decided (a client that waits for the origin to speak) keeps working
+    /// exactly as the verbatim relay always did.
+    ///
+    /// What holds the middle together are the two holders: the origin's relay is wired
+    /// without a peer, so its bytes are held rather than pushed at a client leg that
+    /// may be about to become an h2 endpoint whose handler must not miss a byte, and
+    /// the client's bytes are held by the preface sniffer rather than pushed at an
+    /// origin that may be about to become one. The holds resolve within the client's
+    /// first 24 bytes or the first divergence from the preface; an origin that speaks
+    /// while the client has sent nothing settles the tunnel as a plain relay
+    /// (`fallbackIfNoClientBytes`), because a prior-knowledge h2c client must send the
+    /// preface as its first application bytes — and by the time the origin can speak,
+    /// the client has had the whole dial to send it.
+    private func beginSniffedOpaqueTunnel(
+        channel: Channel,
+        target: (host: String, port: Int),
+        replay: @escaping () -> ByteBuffer?,
+        clientApp: ClientApp?
+    ) -> EventLoopFuture<Void> {
+        let pipeline = channel.pipeline
+        let clientRelay = TunnelRelayHandler()
+        let upstreamRelay = TunnelRelayHandler()
+
+        // Dialed before the client stack goes in, so its future exists for a decision
+        // that fires while the entry bytes are replayed — SOCKS5 hands its whole buffer
+        // over at the switch. The dial cannot complete ahead of the install: connecting
+        // takes at least a writability event, the pipeline work below takes none.
+        let dial = connectUpstream(
+            host: target.host,
+            port: target.port,
+            useTLS: false,
+            serverHostname: target.host
+        ) { upstream in
+            upstream.pipeline.addHandler(upstreamRelay, name: HandlerName.relay)
+        }
+        dial.whenSuccess { clientRelay.peer = $0 }
+        dial.whenFailure { [weak self] error in
+            self?.emit(.diagnostic("opaque tunnel to \(target.host):\(target.port) failed: \(error)"))
+            channel.close(promise: nil)
+        }
+
+        let sniffer = H2PriorKnowledgeSniffer(
+            onHTTP2: { [weak self] sniffer in
+                dial.whenSuccess { upstream in
+                    self?.startH2CTunnelDecode(
+                        client: channel,
+                        upstream: upstream,
+                        sniffer: sniffer,
+                        clientRelay: clientRelay,
+                        upstreamRelay: upstreamRelay,
+                        target: target,
+                        clientApp: clientApp
+                    )
+                }
+            },
+            onFallback: { upstreamRelay.peer = channel }
+        )
+        // An origin that speaks while the client has sent nothing cannot be talking to
+        // a prior-knowledge h2c client: settle the tunnel as a plain relay instead of
+        // holding the origin's bytes until a client byte that will only ever come after
+        // them.
+        upstreamRelay.onPendingStart = { [weak self] in
+            self?.releaseUndecidedTunnel(client: channel, sniffer: sniffer, upstreamRelay: upstreamRelay)
+        }
+
+        let chain = removePlaintextFrontEnd(from: channel)
+            .flatMap { _ -> EventLoopFuture<Void> in
+                pipeline.addHandler(clientRelay, name: HandlerName.relay, position: .first)
+                    .flatMap { pipeline.addHandler(sniffer, name: HandlerName.h2Preface, position: .first) }
+                    .flatMap { Self.replay(replay(), into: channel) }
+                    .flatMap { channel.setOption(ChannelOptions.autoRead, value: true) }
+            }
+
+        chain.whenComplete { result in
+            switch result {
+            case .success:
+                channel.read()
+            case .failure(let error):
+                self.emit(.diagnostic("opaque tunnel to \(target.host):\(target.port) failed: \(error)"))
+                channel.close(promise: nil)
+            }
+        }
+        return chain
+    }
+
+    /// Release the origin side of a tunnel the origin spoke into first (#99).
+    ///
+    /// The sniffer owns the one-shot decision, so the settle runs on its event loop: a
+    /// client byte arriving meanwhile is owned by exactly one path, whichever settles
+    /// first. Only when this call is the one that settled it do the origin's held bytes
+    /// go to the client; a sniffer that already decided is running the h2c decode,
+    /// which drains the origin side itself.
+    ///
+    /// The settle is deliberately not immediate. A prior-knowledge h2c origin speaks
+    /// first by protocol — its SETTINGS MUST be the opening frame — so "the origin
+    /// spoke" alone says nothing about the client; only the client's silence does, and
+    /// a busy client can sit a few milliseconds behind a fast origin without being any
+    /// less prior-knowledge. A short grace gives such a client its chance to be
+    /// captured; a banner-first protocol — the case the release exists for, where the
+    /// client will not speak until the greeting arrives — pays that grace once, on a
+    /// greeting that was going to wait out a network round trip anyway.
+    private func releaseUndecidedTunnel(
+        client: Channel,
+        sniffer: H2PriorKnowledgeSniffer,
+        upstreamRelay: TunnelRelayHandler
+    ) {
+        client.eventLoop.scheduleTask(
+            in: .milliseconds(Int64(Self.originReleaseGraceMilliseconds))
+        ) {
+            if sniffer.fallbackIfNoClientBytes() {
+                client.pipeline.removeHandler(sniffer, promise: nil)
+                upstreamRelay.peer = client
+            }
+        }
+    }
+
+    /// Build the h2c decode path for a tunnel whose client opened with the
+    /// prior-knowledge preface (#99).
+    ///
+    /// Both legs become h2 endpoints over the cleartext tunnel — the proxy is the h2
+    /// server the client speaks to and the h2 client the origin speaks to — which is
+    /// the MITM decode relay's structure (#82) with no TLS on either leg, since none
+    /// was ever there to unwrap. The bytes each side held while the decision was
+    /// pending are replayed into the stack that now owns them, and the capture — tagged
+    /// not intercepted, the one thing that separates these flows from the MITM leg's —
+    /// observes both directions.
+    private func startH2CTunnelDecode(
+        client: Channel,
+        upstream: Channel,
+        sniffer: H2PriorKnowledgeSniffer,
+        clientRelay: TunnelRelayHandler,
+        upstreamRelay: TunnelRelayHandler,
+        target: (host: String, port: Int),
+        clientApp: ClientApp?
+    ) {
+        let connectionID = nextHTTP2ConnectionID()
+        let capture = HTTP2StreamCapture(
+            target: target,
+            configuration: configuration,
+            clientApp: clientApp,
+            clientAddress: HTTPForwardHandler.clientAddress(client),
+            connectionID: connectionID,
+            isIntercepted: false,
+            localResolution: { [weak self] request in
+                guard let self else { return nil }
+                return self.localResolution(for: request)
+            },
+            onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
+            onEmit: { [weak self] flow in self?.emitFlow(flow) }
+        )
+        let originTap = HTTP2FrameRelay(
+            onFrame: { [capture] frame in capture.observeOriginFrame(frame) },
+            shouldRelay: { [capture] frame in capture.shouldRelayOriginFrame(frame) },
+            onEnded: { [capture] in capture.connectionEnded("h2c tunnel closed before every stream completed") },
+            onError: { [capture] error in capture.connectionEnded("h2c tunnel error: \(error)") }
+        )
+        let clientTap = HTTP2FrameRelay(
+            onFrame: { [capture] frame in capture.observeClientFrame(frame) },
+            shouldRelay: { [capture] frame in capture.shouldRelayClientFrame(frame) },
+            onEnded: { [capture] in capture.connectionEnded("h2c tunnel closed before every stream completed") },
+            onError: { [capture] error in capture.connectionEnded("h2c tunnel error: \(error)") }
+        )
+
+        emit(.diagnostic("h2c prior-knowledge detected on plaintext tunnel to \(target.host):\(target.port); decoding streams"))
+
+        // Both legs switch under the startH2ClientLeg discipline (#98): reads stop
+        // first, the h2 stacks are installed while the held bytes are still held, the
+        // held bytes are replayed into the handler that now owns them, and only then do
+        // reads resume. The legs sit on independent event loops, so every step is
+        // hopped to the loop of the channel it touches, and the switches run one after
+        // the other: while one leg switches, the other's holders keep buffering — the
+        // relay holds the origin's bytes, the sniffer holds the client's — so nothing
+        // can arrive half-wired. The writers and tap peers bind once both stacks are
+        // in place but before anything is replayed, so the first frames that cross do
+        // not fall into an unbound tap; relays come out by instance, not by name,
+        // because a tap carrying the relay's name coexists with the relay it replaces.
+        let h2ClientHandler = NIOHTTP2Handler(mode: .server)
+        let clientReplenisher = HTTP2WindowReplenisher()
+        let h2OriginHandler = NIOHTTP2Handler(mode: .client)
+        let originReplenisher = HTTP2WindowReplenisher()
+
+        let clientInstall = client.eventLoop.flatSubmit {
+            client.setOption(ChannelOptions.autoRead, value: false)
+                .flatMap { client.pipeline.addHandler(h2ClientHandler, name: HandlerName.http2, position: .first) }
+                .flatMap { client.pipeline.addHandler(clientReplenisher, name: HandlerName.http2Windows, position: .after(h2ClientHandler)) }
+                .flatMap { client.pipeline.addHandler(clientTap, name: HandlerName.relay, position: .after(clientReplenisher)) }
+                .flatMap { client.pipeline.removeHandler(clientRelay) }
+        }
+        let upstreamInstall = upstream.eventLoop.flatSubmit {
+            upstream.setOption(ChannelOptions.autoRead, value: false)
+                .flatMap { upstream.pipeline.removeHandler(upstreamRelay) }
+                .flatMap { upstream.pipeline.addHandler(h2OriginHandler, name: HandlerName.http2, position: .first) }
+                .flatMap { upstream.pipeline.addHandler(originReplenisher, name: HandlerName.http2Windows, position: .after(h2OriginHandler)) }
+                .flatMap { upstream.pipeline.addHandler(originTap, name: HandlerName.relay, position: .after(originReplenisher)) }
+        }
+
+        clientInstall
+            .flatMap { _ in upstreamInstall }
+            .flatMap { _ -> EventLoopFuture<Void> in
+                capture.bindClientWriter(channel: client)
+                capture.bindOriginWriter(channel: upstream)
+                clientTap.peer = upstream
+                originTap.peer = client
+                return client.eventLoop.makeSucceededVoidFuture()
+            }
+            .flatMap { client.eventLoop.flatSubmit { Self.replay(sniffer.takeBuffered(), into: client) } }
+            .flatMap { upstream.eventLoop.flatSubmit { Self.replay(upstreamRelay.takePending(), into: upstream) } }
+            .flatMap {
+                client.eventLoop.flatSubmit {
+                    client.setOption(ChannelOptions.autoRead, value: true).map { client.read() }
+                }
+            }
+            .flatMap {
+                upstream.eventLoop.flatSubmit {
+                    upstream.setOption(ChannelOptions.autoRead, value: true).map { upstream.read() }
+                }
+            }
+            .whenComplete { result in
+                if case .failure(let error) = result {
+                    self.emit(.diagnostic("failed to start the h2c tunnel decode [\(target.host):\(target.port)]: \(error)"))
+                    client.close(promise: nil)
+                    upstream.close(promise: nil)
+                }
+            }
     }
 
     // MARK: - WebSocket
