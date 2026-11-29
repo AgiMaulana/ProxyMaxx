@@ -36,6 +36,15 @@ public struct ProxyConfiguration: Sendable {
     /// it off restores the Phase 1 behavior, where h2 tunnels are relayed verbatim and
     /// captured only as connection-level flows with opaque bodies.
     public var http2DecodingEnabled: Bool
+    /// Serve HTTP/2 to clients that connect directly to the listener speaking the
+    /// h2c prior-knowledge preface (#98) — the proxy as an H2 server on the direct leg,
+    /// with `:authority` routing, per-stream upstream forwarding, and CONNECT over h2.
+    ///
+    /// Default off: the deferred decision recorded on #83/#98 stands, because no client
+    /// is known to refuse HTTP/1.1 toward proxies. Even when on, HTTP/1.1 stays the
+    /// per-connection fallback: the listener sniffs the connection preface, and a client
+    /// that does not send it keeps the HTTP/1.1 path byte-for-byte.
+    public var http2ClientLegEnabled: Bool
 
     public init(
         host: String = "127.0.0.1",
@@ -49,7 +58,8 @@ public struct ProxyConfiguration: Sendable {
         liveBodyEmitBytes: Int = 512 * 1024,
         connectTimeoutSeconds: Int = 15,
         requestTimeoutSeconds: Int = 120,
-        http2DecodingEnabled: Bool = true
+        http2DecodingEnabled: Bool = true,
+        http2ClientLegEnabled: Bool = false
     ) {
         self.host = host
         self.port = port
@@ -63,6 +73,7 @@ public struct ProxyConfiguration: Sendable {
         self.connectTimeoutSeconds = connectTimeoutSeconds
         self.requestTimeoutSeconds = requestTimeoutSeconds
         self.http2DecodingEnabled = http2DecodingEnabled
+        self.http2ClientLegEnabled = http2ClientLegEnabled
     }
 }
 

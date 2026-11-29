@@ -90,6 +90,27 @@ directly at the time of testing (not a proxy issue).
 
 ## Out of scope (per the epic)
 
-Client-leg h2 (the proxy as an h2 server to local clients), WebSocket over h2 extended
-CONNECT (RFC 8441), h2c cleartext prior-knowledge, and UI per-stream grouping for
-multiplexed connections.
+WebSocket over h2 extended CONNECT (RFC 8441), h2c cleartext prior-knowledge toward
+origins, and UI per-stream grouping for multiplexed connections.
+
+## Client-leg h2 (#98)
+
+The deferred client-leg surface shipped behind `http2ClientLegEnabled` (default off —
+the recorded #83 decision stands until a client that refuses HTTP/1.1 toward proxies
+shows up; the CLI exposes it as `--client-h2`, the app as a settings toggle).
+
+With it on, the listener sniffs each direct connection for the RFC 7540 §3.5
+prior-knowledge preface. A client that sends it gets the proxy as an H2 server:
+requests routed by `:scheme`/`:authority`/`:path`, one buffered request per stream
+dialed upstream over HTTP/1.1 (no ALPN, same as the h1 path), responses mapped back
+into HEADERS/DATA/trailers, flows tagged `HTTP/2` with `isIntercepted` false, Map Local
+applied before dialing, and the same body caps (an oversized upload is refused with
+`413` + `RST_STREAM`). CONNECT over h2 (RFC 7540 §8.3) opens a DATA-relayed tunnel for
+hosts outside the decryption policy. A client that never sends the preface keeps the
+HTTP/1.1 path byte-for-byte — the fallback is per connection, not a mode.
+
+Refused with a clear diagnostic, deliberately: CONNECT over h2 to a decryption-enabled
+host (decryption would mean a TLS handshake inside the stream's DATA frames; no client
+needs it), extended CONNECT (`:protocol`, RFC 8441 — still #97), a `ws`/`wss` scheme on
+the direct leg, and a WebSocket `101` seen from an h1 upstream. TLS on the proxy
+listener itself (h2-over-TLS to the proxy) remains out of scope.

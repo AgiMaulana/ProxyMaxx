@@ -28,6 +28,8 @@ public final class ProxyEngine: @unchecked Sendable {
         static let webSocket = "proxymaxx.websocket"
         static let http2 = "proxymaxx.http2"
         static let http2Windows = "proxymaxx.http2-windows"
+        static let h2Preface = "proxymaxx.h2-preface"
+        static let h2ClientLeg = "proxymaxx.h2-client-leg"
         static let clientHello = "proxymaxx.client-hello"
         static let alpnObserve = "proxymaxx.alpn-observe"
         static let upstream = "proxymaxx.upstream"
@@ -346,6 +348,58 @@ public final class ProxyEngine: @unchecked Sendable {
             return channel.pipeline.addHandler(HTTPResponseEncoder(), name: HandlerName.encoder)
                 .flatMap { channel.pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder()), name: HandlerName.decoder) }
                 .flatMap { channel.pipeline.addHandler(handler, name: HandlerName.frontend) }
+                .flatMap {
+                    guard self.configuration.http2ClientLegEnabled else { return channel.eventLoop.makeSucceededVoidFuture() }
+                    // The preface sniffer sits at the head (#98): the first bytes decide
+                    // whether the connection stays HTTP/1.1 or becomes the H2 server
+                    // surface, and until then nothing downstream may see them.
+                    return channel.pipeline.addHandler(
+                        H2PriorKnowledgeSniffer { [weak self] sniffer in
+                            self?.startH2ClientLeg(channel: channel, clientApp: clientApp, sniffer: sniffer)
+                        },
+                        name: HandlerName.h2Preface,
+                        position: .first
+                    )
+                }
+        }
+    }
+
+    /// Switch a direct client connection that opened with the h2 preface onto the H2
+    /// server surface (#98).
+    ///
+    /// The switch follows `resumeTunnel`'s discipline: reads stop first, the h2 stack
+    /// is installed at the head while the buffered preface bytes are still held, the
+    /// plaintext front end comes out, the bytes are replayed into `NIOHTTP2Handler`
+    /// (which owns the client's preface and SETTINGS), and only then do reads resume.
+    /// Clients that never sent the preface never reach this — the sniffer hands them
+    /// back to the untouched HTTP/1.1 codecs on its own.
+    private func startH2ClientLeg(channel: Channel, clientApp: ClientApp?, sniffer: H2PriorKnowledgeSniffer) {
+        let pipeline = channel.pipeline
+        let h2Handler = NIOHTTP2Handler(mode: .server)
+        let replenisher = HTTP2WindowReplenisher()
+        // Numbered at the switch, like the decoded tunnels (#96): every flow this
+        // connection's streams emit shares the number, so client-leg h2 groups in the
+        // UI the way intercepted h2 does.
+        let connectionID = nextHTTP2ConnectionID()
+        let proxyHandler = HTTP2ProxyHandler(engine: self, clientApp: clientApp, connectionID: connectionID)
+
+        let chain = channel.setOption(ChannelOptions.autoRead, value: false)
+            .flatMap { pipeline.addHandler(h2Handler, name: HandlerName.http2, position: .first) }
+            .flatMap { pipeline.addHandler(replenisher, name: HandlerName.http2Windows, position: .after(h2Handler)) }
+            .flatMap { pipeline.addHandler(proxyHandler, name: HandlerName.h2ClientLeg, position: .after(replenisher)) }
+            .flatMap { self.removeHandlers([HandlerName.decoder, HandlerName.encoder, HandlerName.frontend], from: channel) }
+            .flatMap { Self.replay(sniffer.takeBuffered(), into: channel) }
+            .flatMap { pipeline.removeHandler(sniffer) }
+            .flatMap { channel.setOption(ChannelOptions.autoRead, value: true) }
+
+        chain.whenComplete { result in
+            switch result {
+            case .success:
+                channel.read()
+            case .failure(let error):
+                self.emit(.diagnostic("failed to start the h2 client leg: \(error)"))
+                channel.close(promise: nil)
+            }
         }
     }
 

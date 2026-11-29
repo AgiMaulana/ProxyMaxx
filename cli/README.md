@@ -84,7 +84,8 @@ to a specific file.
 
 ```sh
 proxymaxx-cli serve  [--port N] [--socks-port N] [--rules PATH] [--flow-mode summary|full]
-                     [--http2 | --no-http2] [--out PATH] [--detach]
+                     [--http2 | --no-http2] [--client-h2 | --no-client-h2]
+                     [--out PATH] [--detach]
 proxymaxx-cli stop   [--force]
 proxymaxx-cli flows  [--filter TEXT] [--method M] [--errors-only] [--host H] [--app A]
                      [--pinned] [--saved] [--since 30s|5m|2h|1d] [--limit N]
@@ -106,6 +107,14 @@ proxymaxx-cli paths
 HTTP/2 stream decoding is on by default (see `docs/http2.md`). `--no-http2` relays h2
 tunnels verbatim and captures them as one opaque connection-level flow; `--http2` states
 the choice explicitly, and the two flags are mutually exclusive.
+
+`--client-h2` (mutually exclusive with `--no-client-h2`) serves HTTP/2 to clients that
+connect to the listener itself speaking the h2c prior-knowledge preface (#98): the proxy
+acts as an H2 server on the direct leg, with `:authority` routing, per-stream upstream
+forwarding, Map Local, and CONNECT over h2. It is off by default — no client is known to
+refuse HTTP/1.1 toward proxies — and HTTP/1.1 stays the per-connection fallback either
+way: the listener sniffs the connection preface, and a client that does not send it keeps
+the HTTP/1.1 path untouched.
 
 `serve --detach` starts the engine in the background and returns immediately (exit `0`, with a
 status object on stdout): the fire-and-forget form for an agent, without a second verb that
