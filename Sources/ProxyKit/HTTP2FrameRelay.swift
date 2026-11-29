@@ -22,6 +22,7 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
     private let lock = NSLock()
     private var peerChannel: Channel?
     private let onFrame: ((HTTP2Frame) -> Void)?
+    private let shouldRelay: ((HTTP2Frame) -> Bool)?
     private let onEnded: (() -> Void)?
     private let onError: ((Error) -> Void)?
 
@@ -40,14 +41,20 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
 
     /// - Parameters:
     ///   - onFrame: every frame this leg decoded, before it is relayed.
+    ///   - shouldRelay: whether a stream frame crosses the middle. Returning false
+    ///     swallows the frame here — the Map Local path (#83) uses this to keep the
+    ///     frames of a locally answered stream from ever reaching the origin. Nil
+    ///     relays everything relayable, the pre-Phase-4 behavior.
     ///   - onEnded: the connection went away (cleanly or not) — exactly once.
     ///   - onError: a protocol error tore the connection down, before `onEnded`.
     init(
         onFrame: ((HTTP2Frame) -> Void)? = nil,
+        shouldRelay: ((HTTP2Frame) -> Bool)? = nil,
         onEnded: (() -> Void)? = nil,
         onError: ((Error) -> Void)? = nil
     ) {
         self.onFrame = onFrame
+        self.shouldRelay = shouldRelay
         self.onEnded = onEnded
         self.onError = onError
     }
@@ -55,6 +62,7 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let frame = unwrapInboundIn(data)
         onFrame?(frame)
+        guard shouldRelay?(frame) ?? true else { return }
         if Self.isRelayable(frame.payload), let peer = peerChannel {
             peer.writeAndFlush(NIOAny(frame), promise: nil)
         }

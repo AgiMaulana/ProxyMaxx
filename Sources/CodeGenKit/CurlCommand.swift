@@ -19,6 +19,11 @@ public enum CurlCommand {
         if request.method.caseInsensitiveCompare("GET") != .orderedSame || !request.body.isEmpty {
             head.append("--request \(request.method)")
         }
+        // An h2 flow replays over h2: without the flag curl would fall back to
+        // HTTP/1.1, which an h2-only origin refuses.
+        if request.httpVersion.caseInsensitiveCompare("HTTP/2") == .orderedSame {
+            head.append("--http2")
+        }
         head.append(shellQuote(request.urlString))
 
         var tail: [String] = []
