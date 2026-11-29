@@ -21,10 +21,15 @@ public struct FlowSummary: Equatable, Sendable {
     public let duplicateAppNames: Set<String>
     public let domains: [String]
     private let domainCounts: [String: Int]
+    /// The h2 connection numbers seen among the flows, ascending. Flows without one —
+    /// HTTP/1.1 traffic — contribute nothing (#96).
+    public let connections: [Int]
+    private let connectionCounts: [Int: Int]
 
     public init(_ flows: [Flow]) {
         var apps: [String: AppSummary] = [:]
         var domainCounts: [String: Int] = [:]
+        var connectionCounts: [Int: Int] = [:]
         for flow in flows {
             if let app = flow.clientApp, flow.connectedDevice == nil {
                 let id = app.id
@@ -34,6 +39,9 @@ public struct FlowSummary: Equatable, Sendable {
                 }
             }
             domainCounts[flow.host, default: 0] += 1
+            if let connectionID = flow.connectionID {
+                connectionCounts[connectionID, default: 0] += 1
+            }
         }
         var names: Set<String> = []
         var duplicateNames: Set<String> = []
@@ -48,6 +56,8 @@ public struct FlowSummary: Equatable, Sendable {
         self.duplicateAppNames = duplicateNames
         self.domainCounts = domainCounts
         self.domains = domainCounts.keys.sorted()
+        self.connectionCounts = connectionCounts
+        self.connections = connectionCounts.keys.sorted()
     }
 
     public init(
@@ -55,16 +65,22 @@ public struct FlowSummary: Equatable, Sendable {
         apps: [AppSummary],
         duplicateAppNames: Set<String>,
         domains: [String],
-        domainCounts: [String: Int]
+        domainCounts: [String: Int],
+        connections: [Int] = [],
+        connectionCounts: [Int: Int] = [:]
     ) {
         self.total = total
         self.apps = apps
         self.duplicateAppNames = duplicateAppNames
         self.domains = domains
         self.domainCounts = domainCounts
+        self.connections = connections
+        self.connectionCounts = connectionCounts
     }
 
     public func domainCount(_ domain: String) -> Int { domainCounts[domain] ?? 0 }
+
+    public func connectionCount(_ id: Int) -> Int { connectionCounts[id] ?? 0 }
 }
 
 /// Flows per connected device serial, counted in one pass.
@@ -148,6 +164,7 @@ public struct TrafficListSnapshot: Sendable {
 
         var apps: [String: AppSummary] = [:]
         var domainCounts: [String: Int] = [:]
+        var connectionCountsMap: [Int: Int] = [:]
         var deviceCountsMap: [String: Int] = [:]
         var markCountsMap: [SidebarEntity: Int] = [:]
         var pinnedFlows: [Flow] = []
@@ -179,7 +196,12 @@ public struct TrafficListSnapshot: Sendable {
             // 3. Domain counts
             domainCounts[flow.host, default: 0] += 1
 
-            // 4. Marks & subsets
+            // 4. h2 connection counts (#96)
+            if let connectionID = flow.connectionID {
+                connectionCountsMap[connectionID, default: 0] += 1
+            }
+
+            // 5. Marks & subsets
             var isPinnedFlow = flow.isPinned
             if hasPinned {
                 for entity in pinned {
@@ -206,7 +228,7 @@ public struct TrafficListSnapshot: Sendable {
                 savedFlows.append(flow)
             }
 
-            // 5. Filtered flows for the traffic table
+            // 6. Filtered flows for the traffic table
             let matchesCollection: Bool
             switch collection {
             case .pinned:
@@ -237,7 +259,9 @@ public struct TrafficListSnapshot: Sendable {
             apps: sortedApps,
             duplicateAppNames: duplicateNames,
             domains: domainCounts.keys.sorted(),
-            domainCounts: domainCounts
+            domainCounts: domainCounts,
+            connections: connectionCountsMap.keys.sorted(),
+            connectionCounts: connectionCountsMap
         )
 
         return TrafficListSnapshot(

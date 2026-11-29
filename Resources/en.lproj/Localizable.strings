@@ -77,6 +77,10 @@
 "main.saved" = "Saved";
 "main.apps" = "Apps (%lld)";
 "main.domains" = "Hosts (%lld)";
+"main.connections" = "Connections (%lld)";
+"main.connectionLabel" = "Connection #%lld";
+"main.connection" = "Connection";
+"main.connectionBadgeHelp" = "HTTP/2 connection #%lld — click to show only the streams multiplexed on it";
 "main.localAddress" = "127.0.0.1:%lld";
 "main.localAddressWithOwner" = "127.0.0.1:%lld · %@";
 "main.flowCount" = "%lld flows";

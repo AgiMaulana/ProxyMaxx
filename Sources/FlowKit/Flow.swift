@@ -22,6 +22,13 @@ public struct Flow: Identifiable, Codable, Sendable {
     public var clientApp: ClientApp?
     /// `ip:port` of the originating socket, when known.
     public var clientAddress: String?
+    /// The h2 tunnel this flow traveled on, numbered per capture session. A browser
+    /// multiplexing many requests over one connection emits flows that share this
+    /// identifier, which is what makes connection reuse visible in the flow list.
+    /// Nil for everything that did not ride a decoded h2 connection — HTTP/1.1
+    /// transactions have no tunnel to name. Optional so session logs written before
+    /// the field existed still decode.
+    public var connectionID: Int?
     public var source: FlowSource
     public var error: String?
     /// Set when the response was answered from a Map Local file or directory, in which
@@ -53,6 +60,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         isIntercepted: Bool = false,
         clientApp: ClientApp? = nil,
         clientAddress: String? = nil,
+        connectionID: Int? = nil,
         source: FlowSource = .local,
         error: String? = nil,
         localMapSource: String? = nil,
@@ -72,6 +80,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         self.isIntercepted = isIntercepted
         self.clientApp = clientApp
         self.clientAddress = clientAddress
+        self.connectionID = connectionID
         self.source = source
         self.error = error
         self.localMapSource = localMapSource

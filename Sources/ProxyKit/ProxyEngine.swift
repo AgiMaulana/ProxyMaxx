@@ -78,6 +78,22 @@ public final class ProxyEngine: @unchecked Sendable {
         MapLocalResponder.resolve(request: request, rules: mapLocalRules)
     }
 
+    /// The next h2 connection number, starting at 1. Safe to call from any thread.
+    private func nextHTTP2ConnectionID() -> Int {
+        connectionIDLock.lock()
+        nextConnectionID += 1
+        let id = nextConnectionID
+        connectionIDLock.unlock()
+        return id
+    }
+
+    /// The connection numbers handed to h2 tunnels, guarded by its own lock: tunnels are
+    /// wired on their own event loops, so two CONNECTs can reach for a number at once.
+    /// Session-local by design — the number exists to group the streams one tunnel
+    /// multiplexed, and a restarted engine captures into a new session with new numbers.
+    private let connectionIDLock = NSLock()
+    private var nextConnectionID = 0
+
     private let resolverLock = NSLock()
     private var _clientResolver: (any ClientAppResolving)?
 
@@ -648,11 +664,16 @@ public final class ProxyEngine: @unchecked Sendable {
         target: (host: String, port: Int),
         clientApp: ClientApp?
     ) -> EventLoopFuture<Void> {
+        // Numbered before the origin probe: a tunnel whose origin falls back to h1 never
+        // emits a flow and so wastes the number, but the capture cannot be built without
+        // an identifier to tag the flows it will emit.
+        let connectionID = nextHTTP2ConnectionID()
         let capture = HTTP2StreamCapture(
             target: target,
             configuration: configuration,
             clientApp: clientApp,
             clientAddress: HTTPForwardHandler.clientAddress(channel),
+            connectionID: connectionID,
             localResolution: { [weak self] request in
                 guard let self else { return nil }
                 return self.localResolution(for: request)
@@ -733,6 +754,10 @@ public final class ProxyEngine: @unchecked Sendable {
         target: (host: String, port: Int),
         clientApp: ClientApp?
     ) -> EventLoopFuture<Void> {
+        // Numbered here rather than at the probe: the pass-through flow only exists once
+        // both legs committed to h2, and a tunnel that fell back to h1 must not consume
+        // a number h2 flows could have carried.
+        let connectionID = self.nextHTTP2ConnectionID()
         let h2Context: EventLoopFuture<NIOSSLContext> = {
             let promise = channel.eventLoop.makePromise(of: NIOSSLContext.self)
             Task {
@@ -761,7 +786,8 @@ public final class ProxyEngine: @unchecked Sendable {
                     timing: timing,
                     isIntercepted: true,
                     clientApp: clientApp,
-                    clientAddress: HTTPForwardHandler.clientAddress(channel)
+                    clientAddress: HTTPForwardHandler.clientAddress(channel),
+                    connectionID: connectionID
                 ),
                 configuration: self.configuration,
                 onEmit: { flow in self.emitFlow(flow) }

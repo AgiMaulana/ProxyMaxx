@@ -208,14 +208,25 @@ struct FlowDetailView: View {
         return fields
     }
 
+    /// The general rows for the request section. The tunnel the flow rode on is named
+    /// when it rode a decoded h2 connection (#96); HTTP/1.1 traffic has no connection
+    /// number, so no row appears for it.
+    private var requestGeneralRows: [(LocalizedStringKey, String)] {
+        var rows: [(LocalizedStringKey, String)] = [
+            ("common.method", flow.request.method),
+            ("common.url", flow.request.urlString),
+            ("common.version", flow.request.httpVersion),
+        ]
+        if let connectionID = flow.connectionID {
+            rows.append(("main.connection", "#\(connectionID)"))
+        }
+        return rows
+    }
+
     private var requestSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             sectionTitle("common.general")
-            keyValueTable([
-                ("common.method", flow.request.method),
-                ("common.url", flow.request.urlString),
-                ("common.version", flow.request.httpVersion),
-            ])
+            keyValueTable(requestGeneralRows)
             headersSection("inspector.requestHeaders", flow.request.headers)
             bodySection("inspector.requestBody", data: flow.request.body, contentType: flow.request.contentType, encoding: flow.request.contentEncoding, isTruncated: flow.isRequestBodyTruncated, isRequest: true)
         }

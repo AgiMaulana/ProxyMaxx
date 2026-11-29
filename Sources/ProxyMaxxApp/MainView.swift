@@ -106,7 +106,7 @@ struct MainView: View {
             if flowStore.flows.isEmpty {
                 selection = nil
                 switch navigation.scope {
-                case .client, .app: navigation.clearScope()
+                case .client, .app, .connection: navigation.clearScope()
                 case .device(let serial) where !model.connectedDevices.contains(where: { $0.serial == serial }):
                     // The chosen emulator stopped: say so next to the empty table rather than
                     // silently widening the list back to every device's traffic.
@@ -203,6 +203,22 @@ struct MainView: View {
             ForEach(summary.domains, id: \.self) { domain in
                 entityRow(entity: .domain(domain), selection: .domain(domain), count: summary.domainCount(domain)) {
                     Label(domain, systemImage: "globe")
+                }
+            }
+        }
+
+        if !summary.connections.isEmpty {
+            Section(header: Text(L10n.format("main.connections", summary.connections.count))) {
+                ForEach(summary.connections, id: \.self) { id in
+                    // A plain row, not an entity row: the number is session-local, so
+                    // pinning or saving it would survive into sessions that count
+                    // connections differently.
+                    sidebarRow(
+                        L10n.format("main.connectionLabel", id),
+                        systemImage: "arrow.triangle.merge",
+                        selection: .connection(id),
+                        count: summary.connectionCount(id)
+                    )
                 }
             }
         }
@@ -543,7 +559,12 @@ struct MainView: View {
             }
 
             TableColumn("common.path") { flow in
-                Text(flow.path).lineLimit(1).truncationMode(.middle).help(flow.url)
+                HStack(spacing: 4) {
+                    Text(flow.path).lineLimit(1).truncationMode(.middle).help(flow.url)
+                    if let connectionID = flow.connectionID {
+                        connectionBadge(connectionID)
+                    }
+                }
             }
 
             TableColumn("common.size") { flow in
@@ -639,6 +660,22 @@ struct MainView: View {
         } else {
             ProgressView().controlSize(.small)
         }
+    }
+
+    /// The `#N` pill naming the h2 tunnel the flow rode (#96). Streams multiplexed over
+    /// one connection share the number, so adjacent rows visibly belong together, and a
+    /// click narrows the table to that connection — the same scope a click on the
+    /// connection's sidebar row sets.
+    private func connectionBadge(_ id: Int) -> some View {
+        Text(verbatim: "#\(id)")
+            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+            .foregroundStyle(.blue)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(Color.blue.opacity(0.14)))
+            .contentShape(Capsule())
+            .onTapGesture { navigation.select(.connection(id)) }
+            .help(L10n.format("main.connectionBadgeHelp", id))
     }
 
     @ViewBuilder

@@ -15,12 +15,16 @@ public enum SidebarSelection: Hashable, Equatable, Sendable, Codable {
     case domain(String)
     /// One connected emulator or device, selected by `adb` serial.
     case device(String)
+    /// One h2 tunnel, by the connection number the engine assigned it (#96). The number
+    /// is session-local, so unlike the other entries it survives nowhere and is not
+    /// pinnable.
+    case connection(Int)
 
     /// True for the Collections rows themselves, as opposed to an entry inside one.
     public var isCollection: Bool {
         switch self {
         case .all, .pinned, .saved: return true
-        case .app, .client, .domain, .device: return false
+        case .app, .client, .domain, .device, .connection: return false
         }
     }
 }
@@ -122,6 +126,10 @@ public struct FlowFilter: Equatable, Sendable, Codable, Hashable {
             if flow.host.caseInsensitiveCompare(hostName) != .orderedSame { return false }
         case .device(let serial):
             if flow.connectedDevice?.serial != serial { return false }
+        case .connection(let id):
+            // A nil identifier means the flow did not ride a decoded h2 connection —
+            // HTTP/1.1 traffic — so it is outside every connection's scope.
+            if flow.connectionID != id { return false }
         }
 
         guard !text.isEmpty else { return true }
