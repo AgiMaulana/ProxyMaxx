@@ -78,6 +78,15 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(useTouchIDForCertificates, forKey: Self.touchIDDefaultsKey)
         }
     }
+    /// Decode intercepted HTTP/2 into per-stream flows. Default on since the Phase 5
+    /// rollout (#84); the engine is built with the value at start, so a change takes
+    /// effect on the next proxy start, like the port fields do.
+    @Published var http2DecodingEnabled: Bool = true {
+        didSet {
+            guard http2DecodingEnabled != oldValue else { return }
+            UserDefaults.standard.set(http2DecodingEnabled, forKey: Self.http2DecodingDefaultsKey)
+        }
+    }
     @Published var certificateCommonName: String = "ProxyMaxx Root CA"
     @Published var lastError: String?
     @Published var activityLog: [String] = []
@@ -399,6 +408,7 @@ final class AppModel: ObservableObject {
     private static let portDefaultsKey = "ProxyMaxxPort"
     private static let socksPortDefaultsKey = "ProxyMaxxSocksPort"
     private static let touchIDDefaultsKey = "ProxyMaxxUseTouchID"
+    private static let http2DecodingDefaultsKey = "ProxyMaxxHTTP2DecodingEnabled"
     private static let androidMagiskDefaultsKey = "AndroidEmulatorMagisk"
 
     init() {
@@ -440,6 +450,9 @@ final class AppModel: ObservableObject {
             useTouchIDForCertificates = storedTouchID
         } else {
             useTouchIDForCertificates = BiometricGate.isAvailable
+        }
+        if let storedHTTP2 = UserDefaults.standard.object(forKey: Self.http2DecodingDefaultsKey) as? Bool {
+            http2DecodingEnabled = storedHTTP2
         }
         startCaptureMetricsMonitor()
     }
@@ -620,7 +633,12 @@ final class AppModel: ObservableObject {
             self.androidError = nil
 
             let engine = try ProxyEngine(
-                configuration: ProxyConfiguration(host: "127.0.0.1", port: port, socksPort: socksPort),
+                configuration: ProxyConfiguration(
+                    host: "127.0.0.1",
+                    port: port,
+                    socksPort: socksPort,
+                    http2DecodingEnabled: http2DecodingEnabled
+                ),
                 authority: authority
             )
             engine.clientResolver = ClientAppResolver()

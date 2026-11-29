@@ -221,7 +221,11 @@ final class HTTP2Phase1Tests: XCTestCase {
         }
     }
 
-    private func makeHarness(origin alpn: H2TestServer.ALPNConfiguration, originBody: String) throws -> Harness {
+    private func makeHarness(
+        origin alpn: H2TestServer.ALPNConfiguration,
+        originBody: String,
+        decoding: Bool = false
+    ) throws -> Harness {
         let originCA = try CertificateAuthority(commonName: "ProxyKit Origin CA")
         let originLeaf = try originCA.makeLeafCertificate(forHost: "127.0.0.1")
         let origin = try H2TestServer(
@@ -233,8 +237,11 @@ final class HTTP2Phase1Tests: XCTestCase {
         let originPort = try origin.start()
 
         let engineCA = try CertificateAuthority(commonName: "ProxyKit Test CA")
+        // Phase 5 (#84) flipped `http2DecodingEnabled` on by default; this suite keeps
+        // pinning the *pass-through path*, so it builds the engine with the flag
+        // explicitly off rather than relying on the default.
         let engine = try ProxyEngine(
-            configuration: ProxyConfiguration(host: "127.0.0.1", port: 0, socksPort: nil),
+            configuration: ProxyConfiguration(host: "127.0.0.1", port: 0, socksPort: nil, http2DecodingEnabled: decoding),
             authority: engineCA
         )
         let collector = FlowCollector()

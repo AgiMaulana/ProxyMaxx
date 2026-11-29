@@ -46,6 +46,13 @@ enum ServeCommand {
         guard flowMode == "summary" || flowMode == "full" else {
             throw CLIError("--flow-mode must be summary or full")
         }
+        // HTTP/2 stream decoding is on by default since the Phase 5 rollout (#84).
+        // `--no-http2` restores the opaque byte relay of the earlier phases; `--http2`
+        // is accepted so scripts can state the choice explicitly.
+        if arguments.has("http2") && arguments.has("no-http2") {
+            throw CLIError("--http2 and --no-http2 are mutually exclusive")
+        }
+        let http2Decoding = !arguments.has("no-http2")
         let rulesFile = RuleCommand.resolveRulesFile(arguments)
 
         // Rule file and rules this proxy serves. Defaults stand in for a missing file,
@@ -64,11 +71,19 @@ enum ServeCommand {
         }
 
         let engine = try ProxyEngine(
-            configuration: ProxyConfiguration(host: "127.0.0.1", port: port, socksPort: socksPort),
+            configuration: ProxyConfiguration(
+                host: "127.0.0.1",
+                port: port,
+                socksPort: socksPort,
+                http2DecodingEnabled: http2Decoding
+            ),
             authority: authority
         )
         engine.clientResolver = ClientAppResolver()
         apply(ruleFile, to: engine)
+        if !http2Decoding {
+            note("http2 decoding disabled — h2 tunnels stay opaque connection-level flows")
+        }
 
         // The protocol with the rest of the program: funnel proxy callbacks (arbitrary
         // threads) and terminal signals into one ordered stream the main loop awaits.

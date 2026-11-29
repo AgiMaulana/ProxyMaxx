@@ -4,6 +4,7 @@ import NIOPosix
 import NIOSSL
 import NIOHTTP2
 import NIOHPACK
+@testable import ProxyKit
 
 /// A minimal HTTP/2 origin server for the Phase 0 fixtures (#79).
 ///
@@ -20,11 +21,20 @@ final class H2TestServer {
         case none
     }
 
-    /// Response shape: a plain h2 response, or a gRPC-style one that carries the body
-    /// as a DATA frame and closes with `grpc-status: 0` trailers.
+    /// Response shape: a plain h2 response, a gRPC-style one that carries the body as a
+    /// DATA frame and closes with `grpc-status` trailers, a streamed gRPC-style one
+    /// split across several DATA frames before the trailers, an origin that refuses
+    /// every request after the first with GOAWAY, or a server push alongside the first
+    /// response.
     enum ResponseMode {
         case plain
         case grpc
+        case grpcStream
+        case goAwayRefusal
+        case push
+        /// Answers nothing; every stream is reset the moment its request arrives,
+        /// which is what a canceled or over-capacity call looks like to the middle.
+        case rstInsteadOfResponse
     }
 
     private let group: MultiThreadedEventLoopGroup
@@ -74,6 +84,11 @@ final class H2TestServer {
             .childChannelInitializer { channel in
                 channel.pipeline.addHandler(NIOSSLServerHandler(context: tlsContext), position: .first)
                     .flatMap { channel.pipeline.addHandler(NIOHTTP2Handler(mode: .server)) }
+                    // The bare inline handler never replenishes its own receive windows
+                    // (that is the stream multiplexer's job, which this fixture does not
+                    // use) — without this, uploads past the default 65535-byte window
+                    // stall forever.
+                    .flatMap { channel.pipeline.addHandler(HTTP2WindowReplenisher(), name: "h2-windows") }
                     .flatMap { channel.pipeline.addHandler(H2OriginHandler(body: body, contentType: contentType, mode: mode), name: "h2-origin") }
             }
         let channel = try bootstrap.bind(host: "127.0.0.1", port: 0).wait()
@@ -102,6 +117,10 @@ private final class H2OriginHandler: ChannelInboundHandler {
     /// Streams whose request headers have been seen; gRPC responses may arrive split
     /// across a DATA frame and the trailers, so completion is tracked per stream.
     private var awaitingBody: Set<HTTP2StreamID> = []
+    /// The stream the refusal modes answered first; everything after it is refused.
+    private var firstRespondedStreamID: HTTP2StreamID?
+    /// Set once the push mode has pushed, so one connection pushes exactly once.
+    private var hasPushed = false
 
     init(body: String, contentType: String, mode: H2TestServer.ResponseMode) {
         self.body = body
@@ -130,6 +149,32 @@ private final class H2OriginHandler: ChannelInboundHandler {
     private func respond(context: ChannelHandlerContext, streamID: HTTP2StreamID) {
         let channel = context.channel
 
+        if mode == .rstInsteadOfResponse {
+            channel.writeAndFlush(HTTP2Frame(
+                streamID: streamID,
+                payload: .rstStream(.cancel)
+            ), promise: nil)
+            return
+        }
+        if mode == .goAwayRefusal, let served = firstRespondedStreamID, streamID != served {
+            // Simulate an origin that is draining: it refuses anything it has not
+            // already promised to process, and never answers the later stream. GOAWAY
+            // goes out before the reset so the middle's capture sees the refusal
+            // reason first.
+            channel.writeAndFlush(HTTP2Frame(
+                streamID: .rootStream,
+                payload: .goAway(lastStreamID: served, errorCode: .noError, opaqueData: nil)
+            ), promise: nil)
+            channel.writeAndFlush(HTTP2Frame(
+                streamID: streamID,
+                payload: .rstStream(.refusedStream)
+            ), promise: nil)
+            return
+        }
+        if firstRespondedStreamID == nil {
+            firstRespondedStreamID = streamID
+        }
+
         var headers = HPACKHeaders()
         headers.add(name: ":status", value: "200")
         headers.add(name: "content-type", value: contentType)
@@ -142,7 +187,7 @@ private final class H2OriginHandler: ChannelInboundHandler {
         var buffer = channel.allocator.buffer(capacity: body.utf8.count)
         buffer.writeString(body)
         switch mode {
-        case .plain:
+        case .plain, .goAwayRefusal, .rstInsteadOfResponse:
             let dataFrame = HTTP2Frame(
                 streamID: streamID,
                 payload: .data(.init(data: .byteBuffer(buffer), endStream: true))
@@ -168,6 +213,84 @@ private final class H2OriginHandler: ChannelInboundHandler {
                 payload: .headers(.init(headers: trailers, endStream: true))
             )
             channel.writeAndFlush(trailerFrame, promise: nil)
+        case .grpcStream:
+            // A streaming call: the message stream is split across several DATA frames
+            // before the trailers close it.
+            let bytes = Array(body.utf8)
+            let chunkCount = 3
+            let chunkSize = max(1, bytes.count / chunkCount)
+            var offset = 0
+            for index in 0..<chunkCount {
+                let end = index == chunkCount - 1 ? bytes.count : min(bytes.count, offset + chunkSize)
+                var chunk = channel.allocator.buffer(capacity: max(1, end - offset))
+                chunk.writeBytes(bytes[offset..<end])
+                offset = end
+                let dataFrame = HTTP2Frame(
+                    streamID: streamID,
+                    payload: .data(.init(data: .byteBuffer(chunk), endStream: false))
+                )
+                channel.write(dataFrame, promise: nil)
+            }
+
+            var trailers = HPACKHeaders()
+            trailers.add(name: "grpc-status", value: "0")
+            trailers.add(name: "grpc-message", value: "streamed")
+            let trailerFrame = HTTP2Frame(
+                streamID: streamID,
+                payload: .headers(.init(headers: trailers, endStream: true))
+            )
+            channel.writeAndFlush(trailerFrame, promise: nil)
+        case .push:
+            // RFC 7540 § 6.6: PUSH_PROMISE may only be sent while the request stream
+            // is open or half-closed (remote), so the push goes out before the DATA
+            // frame that closes the stream.
+            let openBody = HTTP2Frame(
+                streamID: streamID,
+                payload: .data(.init(data: .byteBuffer(buffer), endStream: false))
+            )
+            channel.write(openBody, promise: nil)
+            pushOnce(context: context, onStream: streamID)
+            let closing = channel.allocator.buffer(capacity: 0)
+            let closeFrame = HTTP2Frame(
+                streamID: streamID,
+                payload: .data(.init(data: .byteBuffer(closing), endStream: true))
+            )
+            channel.writeAndFlush(closeFrame, promise: nil)
         }
+    }
+
+    /// One server push per connection: `PUSH_PROMISE` on the request stream, then the
+    /// pushed response on the promised (even) stream. Whether the peer honors the push
+    /// is the caller's business — the fixture only guarantees a real push was offered.
+    private func pushOnce(context: ChannelHandlerContext, onStream streamID: HTTP2StreamID) {
+        guard !hasPushed else { return }
+        hasPushed = true
+        let channel = context.channel
+        let promisedStreamID: HTTP2StreamID = streamID.isClientInitiated ? streamID.advanced(by: 1) : streamID.advanced(by: 2)
+
+        var promisedRequest = HPACKHeaders()
+        promisedRequest.add(name: ":method", value: "GET")
+        promisedRequest.add(name: ":scheme", value: "https")
+        promisedRequest.add(name: ":authority", value: "127.0.0.1")
+        promisedRequest.add(name: ":path", value: "/pushed-resource")
+        let pushPromise = HTTP2Frame(
+            streamID: streamID,
+            payload: .pushPromise(.init(pushedStreamID: promisedStreamID, headers: promisedRequest))
+        )
+        channel.write(pushPromise, promise: nil)
+
+        var pushedHeaders = HPACKHeaders()
+        pushedHeaders.add(name: ":status", value: "200")
+        pushedHeaders.add(name: "content-type", value: "text/plain")
+        channel.write(HTTP2Frame(
+            streamID: promisedStreamID,
+            payload: .headers(.init(headers: pushedHeaders, endStream: false))
+        ), promise: nil)
+        var pushedBody = channel.allocator.buffer(capacity: body.utf8.count)
+        pushedBody.writeString("pushed")
+        channel.writeAndFlush(HTTP2Frame(
+            streamID: promisedStreamID,
+            payload: .data(.init(data: .byteBuffer(pushedBody), endStream: true))
+        ), promise: nil)
     }
 }

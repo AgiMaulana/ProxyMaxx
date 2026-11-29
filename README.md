@@ -96,6 +96,10 @@ There is no Mac App Store build.
 - HTTP/1.1 proxy on `127.0.0.1:9090` with CONNECT tunnelling.
 - HTTPS man-in-the-middle: a local root CA signs a per-host leaf certificate; decrypted
   requests and responses are captured and shown.
+- **HTTP/2**: when the client and origin negotiate h2, the tunnel is decoded into one
+  captured flow per stream — method, path, headers, bodies and trailers — with the same
+  capture caps and Map Local / cURL tooling as HTTP/1.1. Server pushes are refused
+  without breaking the connection; the flag can be turned off in Settings.
 - Opaque tunnelling for hosts excluded from SSL Proxying, relayed byte for byte.
 
 ### Traffic inspection
@@ -220,7 +224,7 @@ Invalid packages and duplicate identities are rejected before configuration chan
 
 Not yet implemented, planned in order: Map Remote, Breakpoint, Scripting (JavaScriptCore),
 Allow/Block list, DNS Spoofing, Network Throttling, Reverse Proxy, External/SOCKS proxy,
-Compose, Diff, GraphQL/Protobuf, HTTP/2, HAR import/export, MCP server.
+Compose, Diff, GraphQL/Protobuf, HAR import/export, MCP server.
 
 ## Quick start
 

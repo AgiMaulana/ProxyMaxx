@@ -156,18 +156,34 @@ final class FlowCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var flows: [UUID: Flow] = [:]
     private var order: [UUID] = []
+    private var diagnostics: [String] = []
 
     func handle(_ event: ProxyEvent) {
-        guard case .flow(let flow) = event else { return }
-        lock.lock()
-        if flows[flow.id] == nil { order.append(flow.id) }
-        flows[flow.id] = flow
-        lock.unlock()
+        switch event {
+        case .flow(let flow):
+            lock.lock()
+            if flows[flow.id] == nil { order.append(flow.id) }
+            flows[flow.id] = flow
+            lock.unlock()
+        case .diagnostic(let message):
+            lock.lock()
+            diagnostics.append(message)
+            lock.unlock()
+        case .stateChanged:
+            break
+        }
     }
 
     var all: [Flow] {
         lock.lock(); defer { lock.unlock() }
         return order.compactMap { flows[$0] }
+    }
+
+    /// Engine diagnostics the collector saw, so tests can assert on what the engine
+    /// announced (e.g. a refused server push) rather than only on flows.
+    var diagnosticMessages: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return diagnostics
     }
 
     func waitForCompletedFlow(timeout: TimeInterval) -> Flow? {

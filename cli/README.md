@@ -84,7 +84,7 @@ to a specific file.
 
 ```sh
 proxymaxx-cli serve  [--port N] [--socks-port N] [--rules PATH] [--flow-mode summary|full]
-                     [--out PATH] [--detach]
+                     [--http2 | --no-http2] [--out PATH] [--detach]
 proxymaxx-cli stop   [--force]
 proxymaxx-cli flows  [--filter TEXT] [--method M] [--errors-only] [--host H] [--app A]
                      [--pinned] [--saved] [--since 30s|5m|2h|1d] [--limit N]
@@ -102,6 +102,10 @@ proxymaxx-cli paths
 
 `serve` runs the engine headless. It refuses to start when an engine is already up (exit code
 `3`) so agents can fall back to attach mode instead of fighting over the port.
+
+HTTP/2 stream decoding is on by default (see `docs/http2.md`). `--no-http2` relays h2
+tunnels verbatim and captures them as one opaque connection-level flow; `--http2` states
+the choice explicitly, and the two flags are mutually exclusive.
 
 `serve --detach` starts the engine in the background and returns immediately (exit `0`, with a
 status object on stdout): the fire-and-forget form for an agent, without a second verb that
