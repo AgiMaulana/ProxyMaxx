@@ -461,6 +461,7 @@ struct SettingsView: View {
 
     /// HTTP/2 stream decoding, off only when someone needs the opaque byte relay back.
     /// The engine reads the value when it starts, so the hint text says when it applies.
+    /// Client-leg h2 (#98) sits beside it, off by default for the same recorded reason.
     private var http2DecodingRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             Toggle(isOn: $model.http2DecodingEnabled) {
@@ -468,6 +469,14 @@ struct SettingsView: View {
             }
             .toggleStyle(.switch)
             Text("settings.http2DecodingHelp")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle(isOn: $model.http2ClientLegEnabled) {
+                Text("settings.http2ClientLeg")
+            }
+            .toggleStyle(.switch)
+            Text("settings.http2ClientLegHelp")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -53,6 +53,14 @@ enum ServeCommand {
             throw CLIError("--http2 and --no-http2 are mutually exclusive")
         }
         let http2Decoding = !arguments.has("no-http2")
+        // Client-leg h2 (#98) stays off by default: the recorded decision on #83 is that
+        // no client is known to refuse HTTP/1.1 toward proxies. `--client-h2` makes the
+        // listener serve HTTP/2 to clients speaking the h2c prior-knowledge preface;
+        // HTTP/1.1 remains the per-connection fallback either way.
+        if arguments.has("client-h2") && arguments.has("no-client-h2") {
+            throw CLIError("--client-h2 and --no-client-h2 are mutually exclusive")
+        }
+        let http2ClientLeg = arguments.has("client-h2")
         let rulesFile = RuleCommand.resolveRulesFile(arguments)
 
         // Rule file and rules this proxy serves. Defaults stand in for a missing file,
@@ -75,7 +83,8 @@ enum ServeCommand {
                 host: "127.0.0.1",
                 port: port,
                 socksPort: socksPort,
-                http2DecodingEnabled: http2Decoding
+                http2DecodingEnabled: http2Decoding,
+                http2ClientLegEnabled: http2ClientLeg
             ),
             authority: authority
         )
@@ -83,6 +92,9 @@ enum ServeCommand {
         apply(ruleFile, to: engine)
         if !http2Decoding {
             note("http2 decoding disabled — h2 tunnels stay opaque connection-level flows")
+        }
+        if http2ClientLeg {
+            note("client-leg h2 enabled — clients may speak h2c (prior knowledge) to the listener directly")
         }
 
         // The protocol with the rest of the program: funnel proxy callbacks (arbitrary

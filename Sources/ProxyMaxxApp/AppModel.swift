@@ -87,6 +87,15 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(http2DecodingEnabled, forKey: Self.http2DecodingDefaultsKey)
         }
     }
+    /// Serve HTTP/2 to clients that connect to the listener speaking the h2c
+    /// prior-knowledge preface (#98). Off by default — no client is known to refuse
+    /// HTTP/1.1 toward proxies — and the engine is built with the value at start.
+    @Published var http2ClientLegEnabled: Bool = false {
+        didSet {
+            guard http2ClientLegEnabled != oldValue else { return }
+            UserDefaults.standard.set(http2ClientLegEnabled, forKey: Self.http2ClientLegDefaultsKey)
+        }
+    }
     @Published var certificateCommonName: String = "ProxyMaxx Root CA"
     @Published var lastError: String?
     @Published var activityLog: [String] = []
@@ -409,6 +418,7 @@ final class AppModel: ObservableObject {
     private static let socksPortDefaultsKey = "ProxyMaxxSocksPort"
     private static let touchIDDefaultsKey = "ProxyMaxxUseTouchID"
     private static let http2DecodingDefaultsKey = "ProxyMaxxHTTP2DecodingEnabled"
+    private static let http2ClientLegDefaultsKey = "ProxyMaxxHTTP2ClientLegEnabled"
     private static let androidMagiskDefaultsKey = "AndroidEmulatorMagisk"
 
     init() {
@@ -453,6 +463,9 @@ final class AppModel: ObservableObject {
         }
         if let storedHTTP2 = UserDefaults.standard.object(forKey: Self.http2DecodingDefaultsKey) as? Bool {
             http2DecodingEnabled = storedHTTP2
+        }
+        if let storedClientLeg = UserDefaults.standard.object(forKey: Self.http2ClientLegDefaultsKey) as? Bool {
+            http2ClientLegEnabled = storedClientLeg
         }
         startCaptureMetricsMonitor()
     }
@@ -637,7 +650,8 @@ final class AppModel: ObservableObject {
                     host: "127.0.0.1",
                     port: port,
                     socksPort: socksPort,
-                    http2DecodingEnabled: http2DecodingEnabled
+                    http2DecodingEnabled: http2DecodingEnabled,
+                    http2ClientLegEnabled: http2ClientLegEnabled
                 ),
                 authority: authority
             )
