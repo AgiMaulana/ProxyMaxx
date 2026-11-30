@@ -734,7 +734,8 @@ struct MapLocalEditorView: View {
 
 
     private var responseCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let validation = MapLocalResponseValidator.validate(responseContent)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("mapLocal.mapTo")
                     .font(.headline)
@@ -784,7 +785,12 @@ struct MapLocalEditorView: View {
                         .font(.caption)
                     }
 
-                    MockResponseTextView(text: $responseContent, isEditable: canEditResponse, findJump: findJump)
+                    MockResponseTextView(
+                        text: $responseContent,
+                        isEditable: canEditResponse,
+                        findJump: findJump,
+                        issue: validation.issue
+                    )
                         .frame(minHeight: 110, maxHeight: .infinity)
                         .cornerRadius(6)
                         .overlay(alignment: .topTrailing) {
@@ -797,6 +803,8 @@ struct MapLocalEditorView: View {
                             RoundedRectangle(cornerRadius: 6)
                                 .stroke(Color(NSColor.separatorColor), lineWidth: 1)
                         )
+
+                    validationStatus(validation)
 
                     if !canEditResponse {
                         Text("mapLocal.binaryResponseHint").font(.caption)
@@ -820,6 +828,26 @@ struct MapLocalEditorView: View {
     }
 
     // MARK: - Find in mock response content
+
+    @ViewBuilder
+    private func validationStatus(_ result: MapLocalResponseValidator.Result) -> some View {
+        switch result {
+        case .invalid(let issue):
+            Label(
+                L10n.format("mapLocal.validation.invalid", issue.line, issue.column, issue.message),
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(.red)
+            .textSelection(.enabled)
+        case .valid:
+            Label("mapLocal.validation.valid", systemImage: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .notJSON:
+            EmptyView()
+        }
+    }
 
     private var findBar: some View {
         FindBarView(
@@ -1025,6 +1053,7 @@ struct MockResponseTextView: NSViewRepresentable {
     @Binding var text: String
     let isEditable: Bool
     let findJump: MockResponseFindJump?
+    let issue: MapLocalResponseValidator.Issue?
 
     func makeCoordinator() -> Coordinator { Coordinator($text) }
 
@@ -1082,11 +1111,39 @@ struct MockResponseTextView: NSViewRepresentable {
             textView.string = text
         }
         textView.isEditable = isEditable
+        applyIssueHighlight(to: textView)
         if let jump = findJump, jump.id != context.coordinator.lastJumpID {
             context.coordinator.lastJumpID = jump.id
             textView.selectedRange = jump.range
             textView.scrollRangeToVisible(jump.range)
         }
+    }
+
+    /// Underline the mistake without touching the document text, so the content the user
+    /// saves stays exactly what they typed.
+    private func applyIssueHighlight(to textView: NSTextView) {
+        guard let layoutManager = textView.layoutManager else { return }
+        let full = NSRange(location: 0, length: (textView.string as NSString).length)
+        let keys: [NSAttributedString.Key] = [.underlineStyle, .underlineColor, .backgroundColor, .toolTip]
+        for key in keys {
+            layoutManager.removeTemporaryAttribute(key, forCharacterRange: full)
+        }
+        guard let issue, full.length > 0 else { return }
+        let start = min(max(0, issue.utf16Offset), full.length - 1)
+        let length = min(max(1, issue.utf16Length), full.length - start)
+        let range = NSRange(location: start, length: length)
+        layoutManager.addTemporaryAttribute(
+            .underlineStyle,
+            value: NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue,
+            forCharacterRange: range
+        )
+        layoutManager.addTemporaryAttribute(.underlineColor, value: NSColor.systemRed, forCharacterRange: range)
+        layoutManager.addTemporaryAttribute(
+            .backgroundColor,
+            value: NSColor.systemRed.withAlphaComponent(0.12),
+            forCharacterRange: range
+        )
+        layoutManager.addTemporaryAttribute(.toolTip, value: issue.message, forCharacterRange: range)
     }
 }
 
