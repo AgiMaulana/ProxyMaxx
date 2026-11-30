@@ -441,20 +441,13 @@ final class AppModel: ObservableObject {
             environment: CrashReportingConfiguration.environment
         )
         crashReporting = reporting
-        // Consent is read before the SDK is touched. A build without a DSN stays a
-        // no-op build: the preference is cleared rather than left waiting to start
-        // reporting on a later launch the user did not explicitly approve.
-        let consented = CrashReportingConsent.isEnabled()
-        if consented, reporting.isAvailable {
+        // Consent is read before the SDK is touched, and a launch never rewrites it. A
+        // build without a DSN simply reports nothing; another build sharing this app's
+        // defaults (a stale bundle with the same identifier) must not be able to clear
+        // the answer the user gave here.
+        if CrashReportingConsent.shouldStartReporting(isAvailable: reporting.isAvailable) {
             errorReportingEnabled = true
             reporting.enable()
-        } else if consented {
-            CrashReportingConsent.setEnabled(false)
-        }
-        // A build with no endpoint cannot be consented to, so any earlier "don't ask again"
-        // is dropped. That way the launch that first ships a DSN still gets to ask.
-        if !reporting.isAvailable, CrashReportingConsent.wasAsked() {
-            UserDefaults.standard.removeObject(forKey: CrashReportingConsent.askedDefaultsKey)
         }
         errorReportingDeclinedAtLaunch = CrashReportingConsent.wasAsked()
 

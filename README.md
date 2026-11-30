@@ -302,6 +302,11 @@ gitignored, so a stale artefact cannot be bundled by accident. The tunnel is opt
 its Gradle build needs a JDK and the Android SDK, and a release bundle fails outright when it
 is missing.
 
+A non-release bundle carries the identifier `com.proxymaxx.app.dev`, so a local build keeps
+its own settings instead of sharing the installed release's `UserDefaults` domain. Only
+`release` bundles keep `com.proxymaxx.app`, which is what the cask and the update check look
+for.
+
 ```sh
 Scripts/bundle-app.sh release --with-android-vpn   # local release bundle
 Scripts/build-all.sh release                       # the same thing, for CI

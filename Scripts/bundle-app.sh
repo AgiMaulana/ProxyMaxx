@@ -70,6 +70,15 @@ cp "$BIN_PATH/ProxyMaxxApp" "$APP/Contents/MacOS/ProxyMaxx"
 cp "$ROOT/Scripts/Info.plist" "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
+# A development bundle must not share its identifier with an installed release: macOS keys
+# `UserDefaults` by bundle identifier, so both copies would read and write one domain and a
+# launch here could clear the other copy's choices, ports, and window frames. Only the
+# release identifier is what the cask and the update check look for, so rename the rest.
+if [[ "$CONFIGURATION" != "release" ]]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.proxymaxx.app.dev" "$APP/Contents/Info.plist"
+    echo "    development bundle identifier: com.proxymaxx.app.dev"
+fi
+
 # The DSN is a public client identifier, not a credential. It travels to the app in a
 # way Sentry supports end to end: the environment variable it reads at startup, and as
 # a fallback the plist key our configuration looks at. Keeping it out of the source and
