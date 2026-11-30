@@ -42,6 +42,13 @@ struct FlowDetailView: View {
     /// Drives the brief "Copied" state so the button confirms the pasteboard write.
     @State private var didCopyCurl = false
 
+    // Find in the visible request/response body (⌘F, right-click → Find).
+    @State private var showFind = false
+    @State private var findQuery = ""
+    @State private var findMatchIndex = 0
+    @State private var findJump: FindMatchJump?
+    @FocusState private var findFieldFocused: Bool
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -53,6 +60,19 @@ struct FlowDetailView: View {
             .labelsHidden()
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
+            if showFind {
+                FindBarView(
+                    query: $findQuery,
+                    matchIndex: findMatchIndex,
+                    matchCount: findMatches.count,
+                    isFocused: $findFieldFocused,
+                    onPrevious: { selectFindMatch(findMatchIndex - 1) },
+                    onNext: { selectFindMatch(findMatchIndex + 1) },
+                    onClose: closeFind
+                )
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+            }
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -63,7 +83,19 @@ struct FlowDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .background {
+            // ⌘F opens the bar from anywhere in the pane, matching the mock response editor.
+            Button("") { openFind() }
+                .keyboardShortcut("f", modifiers: .command)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+        }
+        .onChange(of: findQuery) { _, _ in selectFindMatch(0) }
+        .onChange(of: side) { _, _ in selectFindMatch(0) }
+        .onChange(of: bodyMode) { _, _ in selectFindMatch(0) }
         .contextMenu {
+            Button("common.find") { openFind() }
+            Divider()
             Button("main.mapResponse") {
                 model.mapFlowToMapLocal(flow)
             }
@@ -407,9 +439,71 @@ struct FlowDetailView: View {
                 .labelsHidden()
                 .frame(width: 190)
             }
-            BodyPayloadView(data: displayData, contentType: contentType, mode: bodyMode, version: flow.revision ?? 0)
-                .equatable()
+            BodyPayloadView(
+                data: displayData,
+                contentType: contentType,
+                mode: bodyMode,
+                version: flow.revision ?? 0,
+                findJump: findJump,
+                onFind: openFind
+            )
+            .equatable()
         }
+    }
+
+    // MARK: - Find in the visible body
+
+    private func openFind() {
+        showFind = true
+        DispatchQueue.main.async { findFieldFocused = true }
+        selectFindMatch(0)
+    }
+
+    private func closeFind() {
+        showFind = false
+        findFieldFocused = false
+    }
+
+    /// Case-insensitive matches over the body text exactly as the inspector renders it
+    /// (current side, decode, and Pretty/Raw/Hex mode). Images have no text to search.
+    private var findMatches: [NSRange] {
+        guard showFind, !findQuery.isEmpty, let text = activeBodyText else { return [] }
+        return FindMatches.ranges(in: text, query: findQuery)
+    }
+
+    private func selectFindMatch(_ index: Int) {
+        let matches = findMatches
+        guard !matches.isEmpty else {
+            findJump = nil
+            return
+        }
+        let wrapped = ((index % matches.count) + matches.count) % matches.count
+        findMatchIndex = wrapped
+        findJump = FindMatchJump(range: matches[wrapped])
+    }
+
+    private var activeBodyPayload: (data: Data, contentType: MIMEType?, encoding: String?, isRequest: Bool)? {
+        switch side {
+        case .request:
+            return (flow.request.body, flow.request.contentType, flow.request.contentEncoding, true)
+        case .response:
+            guard let response = flow.response else { return nil }
+            return (response.body, response.contentType, response.contentEncoding, false)
+        }
+    }
+
+    private var activeBodyText: String? {
+        guard let payload = activeBodyPayload else { return nil }
+        let decoded = DecodedBodyCache.shared.decoded(
+            data: payload.data,
+            encoding: payload.encoding,
+            flowID: flow.id,
+            revision: flow.revision ?? 0,
+            isRequest: payload.isRequest
+        )
+        let displayData = decoded ?? payload.data
+        if payload.contentType?.isImage == true, NSImage(data: displayData) != nil { return nil }
+        return BodyPayloadView.renderedText(data: displayData, contentType: payload.contentType, mode: bodyMode)
     }
 }
 
@@ -424,11 +518,14 @@ private struct BodyPayloadView: View, Equatable {
     let contentType: MIMEType?
     let mode: BodyMode
     var version: Int = 0
+    var findJump: FindMatchJump?
+    var onFind: () -> Void = {}
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         guard lhs.mode == rhs.mode,
               lhs.contentType == rhs.contentType,
               lhs.version == rhs.version,
+              lhs.findJump == rhs.findJump,
               lhs.data.count == rhs.data.count else {
             return false
         }
@@ -444,10 +541,6 @@ private struct BodyPayloadView: View, Equatable {
 
     private var isPreviewTruncated: Bool {
         data.count > previewLimit
-    }
-
-    private var previewData: Data {
-        isPreviewTruncated ? data.prefix(previewLimit) : data
     }
 
     var body: some View {
@@ -469,11 +562,8 @@ private struct BodyPayloadView: View, Equatable {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
-                Text(renderedBody)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
+                FindableTextView(text: renderedBody, jump: findJump, onFind: onFind)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
                     .background(Color(nsColor: .textBackgroundColor))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
             }
@@ -486,7 +576,14 @@ private struct BodyPayloadView: View, Equatable {
     }
 
     private var renderedBody: String {
-        let activeData = previewData
+        Self.renderedText(data: data, contentType: contentType, mode: mode)
+    }
+
+    /// The body string exactly as the inspector shows it, truncation included.
+    /// The find bar matches against this same text, so counters and jumps agree.
+    static func renderedText(data: Data, contentType: MIMEType?, mode: BodyMode) -> String {
+        let limit = mode == .hex ? FlowDetailView.maxHexPreviewBytes : FlowDetailView.maxFormattedPreviewBytes
+        let activeData = data.count > limit ? data.prefix(limit) : data
         switch mode {
         case .hex:
             return BodyFormatting.hexDump(activeData)
