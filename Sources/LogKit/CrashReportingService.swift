@@ -46,6 +46,16 @@ public enum CrashReportingConsent {
         defaults.bool(forKey: askedDefaultsKey)
     }
 
+    /// Whether this launch should start the SDK: consented *and* able to report. Reading
+    /// this never rewrites the stored consent, so a build with no endpoint cannot erase an
+    /// answer another build sharing this app's defaults was given.
+    public static func shouldStartReporting(
+        isAvailable: Bool,
+        in defaults: UserDefaults = .standard
+    ) -> Bool {
+        isAvailable && isEnabled(in: defaults)
+    }
+
     public static func setAsked(in defaults: UserDefaults = .standard) {
         defaults.set(true, forKey: askedDefaultsKey)
     }
