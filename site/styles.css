@@ -99,6 +99,30 @@ h1 { max-width: 690px; margin: 0; font-size: clamp(3rem, 6vw, 5.5rem); line-heig
 .copy-button:hover { background: #24344d; }
 pre { margin: 0; padding: 28px 24px; overflow-x: auto; color: #dffbf0; font-size: clamp(0.78rem, 1.25vw, 0.94rem); line-height: 1.9; }
 .copy-status { min-height: 1.4em; margin: 0; padding: 0 24px 18px; color: var(--accent); font-size: 0.88rem; }
+.doc { width: min(760px, calc(100% - 40px)); margin-inline: auto; padding-block: 72px 96px; }
+.doc-heading { margin-bottom: 40px; }
+.doc-back { margin-bottom: 18px; }
+.doc-back a { color: var(--accent); font-size: 0.88rem; font-weight: 650; text-decoration: none; }
+.doc-back a:hover { text-decoration: underline; }
+.doc h1 { margin: 0; font-size: clamp(2.4rem, 5vw, 3.6rem); line-height: 1.05; letter-spacing: -0.045em; }
+.doc h2 { margin: 52px 0 14px; font-size: 1.45rem; letter-spacing: -0.02em; }
+.doc h3 { margin: 34px 0 12px; font-size: 1.12rem; }
+.doc p, .doc li { color: #d3dceb; }
+.doc p { margin: 0 0 18px; }
+.doc ul, .doc ol { margin: 0 0 22px; padding-left: 22px; }
+.doc li { margin-bottom: 8px; }
+.doc a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; }
+.doc code { padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px; background: #0a1526; color: #cfe9e0; font-size: 0.86em; }
+.doc pre { margin: 0 0 22px; padding: 18px 20px; border: 1px solid var(--border); border-radius: 9px; background: #08101d; }
+.doc pre code { padding: 0; border: 0; background: none; color: #dffbf0; font-size: 0.86rem; line-height: 1.7; }
+.doc blockquote { margin: 0 0 22px; padding: 16px 20px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--surface); }
+.doc blockquote p { margin: 0; color: var(--text); }
+.doc table { width: 100%; margin: 0 0 24px; border-collapse: collapse; font-size: 0.94rem; }
+.doc th, .doc td { padding: 11px 14px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+.doc th { background: var(--surface-strong); font-weight: 700; }
+.doc td { color: var(--muted); }
+.doc hr { margin: 40px 0; border: 0; border-top: 1px solid var(--border); }
+
 .footer { min-height: 170px; display: flex; align-items: center; justify-content: space-between; gap: 40px; }
 .footer p { margin: 10px 0 0; color: var(--muted); font-size: 0.9rem; }
 .footer-links { display: flex; flex-wrap: wrap; gap: 26px; }
@@ -141,6 +165,8 @@ pre { margin: 0; padding: 28px 24px; overflow-x: auto; color: #dffbf0; font-size
   .companion-layout { margin-top: 42px; }
   .companion-copy { grid-template-columns: 1fr; gap: 0; }
   .command-card { min-width: 0; }
+  .doc { width: min(100% - 28px, 620px); padding-block: 48px 64px; }
+  .doc table { display: block; overflow-x: auto; }
   .footer { padding-block: 52px; flex-direction: column; align-items: flex-start; }
   .footer-links { gap: 18px 24px; }
 }

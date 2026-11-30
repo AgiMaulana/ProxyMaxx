@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - 'site/**'
+      - 'docs/**/*.md'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -40,6 +41,12 @@ jobs:
           cp docs/screenshots/mac-app-sidebar-grouped-by-app.png _site/assets/screenshots/
           cp docs/screenshots/mac-app-inspector-client-app.png _site/assets/screenshots/
           cp docs/screenshots/mac-app-android-emulator-setup-guide-in-one-click.png _site/assets/screenshots/
+
+      - name: Install pandoc
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends --yes pandoc
+
+      - name: Render docs
+        run: site/build-docs.sh _site
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
