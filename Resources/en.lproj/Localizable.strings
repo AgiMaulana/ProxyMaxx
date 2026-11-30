@@ -211,6 +211,10 @@
 "mapLocal.finder" = "Finder";
 "mapLocal.responseContentLabel" = "Mock Response Content (HTTP Message / Body):";
 "mapLocal.insertTemplate" = "Insert Default Template";
+"mapLocal.prettifyJSON" = "Prettify JSON";
+"mapLocal.prettifyJSONHelp" = "Re-indent the JSON body so its structure is easier to read.";
+"mapLocal.prettifyErrorTitle" = "Could Not Prettify JSON";
+"mapLocal.prettifyInvalid" = "The mock response content does not contain valid JSON to format.";
 "mapLocal.fileHint" = "An HTTP/1.x message in the file is served whole, including status and headers. Any other file is served as the body.";
 "mapLocal.binaryResponseHint" = "This file is not UTF-8 text. Its original bytes are preserved unless you insert a template.";
 "mapLocal.directoryHint" = "The request path is resolved inside the directory. A missing file falls through to the remote server.";
