@@ -74,7 +74,7 @@ while IFS= read -r src; do
   body="$(mktemp)"
   strip_title "$src" > "$body"
   pandoc "$body" \
-    --from gfm --to html5 --syntax-highlighting=none \
+    --from gfm --to html5 --no-highlight \
     --template "$template" \
     --metadata title="$title" \
     --metadata slug="$slug" \
@@ -103,7 +103,7 @@ trap 'rm -f "$index"' EXIT
 } > "$index"
 
 pandoc "$index" \
-  --from gfm --to html5 --syntax-highlighting=none \
+  --from gfm --to html5 --no-highlight \
   --template "$template" \
   --metadata title="Documentation" \
   --metadata slug="index" \
