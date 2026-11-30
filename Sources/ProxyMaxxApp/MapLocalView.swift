@@ -608,6 +608,7 @@ struct MapLocalEditorView: View {
     @State private var loadedResponse: String?
     @State private var canEditResponse: Bool
     @State private var errorMessage: String?
+    @State private var formatErrorMessage: String?
 
     // Find bar ("Mock Response Content", ⌘F)
     @State private var showFind = false
@@ -646,6 +647,14 @@ struct MapLocalEditorView: View {
             Button("common.ok", role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
+        }
+        .alert("mapLocal.prettifyErrorTitle", isPresented: Binding(
+            get: { formatErrorMessage != nil },
+            set: { if !$0 { formatErrorMessage = nil } }
+        )) {
+            Button("common.ok", role: .cancel) { formatErrorMessage = nil }
+        } message: {
+            Text(formatErrorMessage ?? "")
         }
     }
 
@@ -762,6 +771,11 @@ struct MapLocalEditorView: View {
                             .font(.caption)
                             .foregroundStyle(.primary)
                         Spacer()
+                        Button("mapLocal.prettifyJSON") { prettifyResponse() }
+                            .font(.caption)
+                            .disabled(!canEditResponse
+                                      || responseContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .help("mapLocal.prettifyJSONHelp")
                         Button("mapLocal.insertTemplate") {
                             canEditResponse = true
                             responseContent = MapLocalResponseTemplate.message
@@ -999,6 +1013,17 @@ struct MapLocalEditorView: View {
     private func reveal() {
         guard !path.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: expandedPath)])
+    }
+
+    private func prettifyResponse() {
+        switch MapLocalResponseFormatting.prettify(responseContent) {
+        case .formatted(let formatted):
+            responseContent = formatted
+        case .notJSON:
+            formatErrorMessage = L10n.string("mapLocal.prettifyInvalid")
+        case .empty:
+            break
+        }
     }
 
     private func save() {
