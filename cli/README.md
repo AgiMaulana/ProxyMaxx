@@ -127,7 +127,10 @@ beside it. `proxymaxx-cli stop` stops whichever process owns the engine, CLI or 
 idempotent: stopping when nothing runs still succeeds.
 
 `flows` reads the session log and prints one flow per line, narrowed exactly like the app's
-filter bar. `--follow` tails new flows until interrupted or the engine stops; `--text` prints a
+filter bar. `--http2` keeps only the flows that spoke HTTP/2 — intercepted tunnels, the direct
+client leg, and cleartext h2c tunnels all share the tag — and every line carries the version
+(`httpVersion` on the NDJSON object; a compact `h2`/`h1` beside the status on `--text`).
+`--follow` tails new flows until interrupted or the engine stops; `--text` prints a
 human line instead of the NDJSON object `serve` streams. A flow is printed once, when it
 closes: the log holds every snapshot the engine emits (request, response head, throttled body,
 completion), and `--follow` waits for the closing one so the line carries its body and

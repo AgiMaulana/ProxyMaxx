@@ -82,6 +82,11 @@ public struct FlowFilter: Equatable, Sendable, Codable, Hashable {
     public var text: String = ""
     public var method: String = "All"
     public var onlyErrors: Bool = false
+    /// When set, only flows whose request spoke this version pass — `"HTTP/2"` covers
+    /// every h2 surface the engine captures: intercepted tunnels, the direct client
+    /// leg (#98), and cleartext h2c tunnels (#99), all tagged the same way. Nil leaves
+    /// the version unfiltered.
+    public var httpVersion: String? = nil
     public var sidebarSelection: SidebarSelection = .all
 
     public static let methods = ["All", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT"]
@@ -90,11 +95,13 @@ public struct FlowFilter: Equatable, Sendable, Codable, Hashable {
         text: String = "",
         method: String = "All",
         onlyErrors: Bool = false,
+        httpVersion: String? = nil,
         sidebarSelection: SidebarSelection = .all
     ) {
         self.text = text
         self.method = method
         self.onlyErrors = onlyErrors
+        self.httpVersion = httpVersion
         self.sidebarSelection = sidebarSelection
     }
 
@@ -105,6 +112,9 @@ public struct FlowFilter: Equatable, Sendable, Codable, Hashable {
             return false
         }
         if method != "All", flow.method.caseInsensitiveCompare(method) != .orderedSame {
+            return false
+        }
+        if let httpVersion, flow.request.httpVersion.caseInsensitiveCompare(httpVersion) != .orderedSame {
             return false
         }
         switch sidebarSelection {
