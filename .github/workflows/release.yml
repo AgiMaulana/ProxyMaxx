@@ -167,6 +167,57 @@ jobs:
           # come from the environment above, which the CLI reads without a config file.
           sentry-cli debug-files upload --type dsym dist/dSYMs
 
+      # dSYMs alone do not create a release: `debug-files upload` files symbols against the
+      # project, and Sentry only invents a release row when a first event arrives tagged with
+      # it. A version that never crashes therefore never appears on the Releases page, which
+      # is why v0.8.0 onwards were missing while v0.7.0 showed up from a single error. Create
+      # the release here, under the exact name the SDK sends (`releaseName` in
+      # SentryCrashReportingService: `<bundle id>@<short version>`), so every tag is recorded
+      # whether or not it ever reports an error.
+      - name: Record the Sentry release
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: colonyx
+          SENTRY_DSN_SECRET: ${{ secrets.SENTRY_DSN }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          if [[ -z "$SENTRY_AUTH_TOKEN" ]]; then
+            echo "::warning::SENTRY_AUTH_TOKEN is not set — the release will not be recorded."
+            exit 0
+          fi
+          if [[ -z "$SENTRY_DSN_SECRET" ]]; then
+            echo "::warning::SENTRY_DSN is not set — there is no Sentry project to record to."
+            exit 0
+          fi
+
+          SENTRY_PROJECT="${SENTRY_DSN_SECRET##*/}"
+          [[ "$SENTRY_PROJECT" =~ ^[0-9]+$ ]] ||
+            { echo "::error::cannot read the project id from the DSN (got '$SENTRY_PROJECT')"; exit 1; }
+          export SENTRY_PROJECT
+
+          # Must match the SDK exactly, or events land on a different release than this row.
+          export SENTRY_RELEASE="com.proxymaxx.app@${VERSION_NAME}"
+
+          # A re-pushed tag runs this workflow again; only the first run creates the release.
+          if sentry-cli releases info "$SENTRY_RELEASE" > /dev/null 2>&1; then
+            echo "Release ${SENTRY_RELEASE} already exists"
+          else
+            sentry-cli releases new "$SENTRY_RELEASE"
+          fi
+
+          # --auto reads the commit range from this checkout (fetch-depth: 0); --ignore-missing
+          # keeps a rebased history from failing the release after the build already shipped.
+          sentry-cli releases set-commits "$SENTRY_RELEASE" --auto --ignore-missing ||
+            echo "::warning::could not attach commits to ${SENTRY_RELEASE}"
+
+          # Finalizing gives the release its "released" timestamp, which is what the Releases
+          # page sorts and filters on; an unfinalized release sorts as unreleased.
+          sentry-cli releases finalize "$SENTRY_RELEASE"
+
+          # The tag is the deploy: this is what marks the release live in production.
+          sentry-cli deploys new --release "$SENTRY_RELEASE" -e production
+          echo "Recorded Sentry release ${SENTRY_RELEASE} in ${SENTRY_ORG}/${SENTRY_PROJECT}"
+
       - name: Verify the bundled APK signature
         if: env.STORE_FILE != ''
         run: |
