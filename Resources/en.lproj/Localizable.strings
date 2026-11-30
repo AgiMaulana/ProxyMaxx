@@ -23,6 +23,8 @@
 "common.duplicate" = "Duplicate";
 "common.refresh" = "Refresh";
 "common.copy" = "Copy";
+"common.selectAll" = "Select All";
+"common.find" = "Find…";
 "common.restore" = "Restore";
 "common.start" = "Start";
 "common.stop" = "Stop";
@@ -147,6 +149,12 @@
 "inspector.truncated" = "Truncated";
 "inspector.truncatedHelp" = "Payload was truncated to respect capture limits";
 "inspector.previewTruncated" = "Preview truncated at %@";
+"find.placeholder" = "Find";
+"find.matchCount" = "%1$ld of %2$ld";
+"find.noMatches" = "No matches";
+"find.previous" = "Previous match";
+"find.next" = "Next match";
+"find.close" = "Close Find";
 
 /* MARK: Local Override */
 "mapLocal.enable" = "Enable Local Override";
@@ -204,12 +212,6 @@
 "mapLocal.responseContentLabel" = "Mock Response Content (HTTP Message / Body):";
 "mapLocal.insertTemplate" = "Insert Default Template";
 "mapLocal.fileHint" = "An HTTP/1.x message in the file is served whole, including status and headers. Any other file is served as the body.";
-"mapLocal.find.placeholder" = "Find";
-"mapLocal.find.matchCount" = "%1$ld of %2$ld";
-"mapLocal.find.noMatches" = "No matches";
-"mapLocal.find.previous" = "Previous match";
-"mapLocal.find.next" = "Next match";
-"mapLocal.find.close" = "Close Find";
 "mapLocal.binaryResponseHint" = "This file is not UTF-8 text. Its original bytes are preserved unless you insert a template.";
 "mapLocal.directoryHint" = "The request path is resolved inside the directory. A missing file falls through to the remote server.";
 "mapLocal.addRule" = "Add Rule";

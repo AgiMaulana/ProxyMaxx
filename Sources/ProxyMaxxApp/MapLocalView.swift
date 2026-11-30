@@ -633,6 +633,7 @@ struct MapLocalEditorView: View {
             footer
         }
         .frame(width: 880, height: 700)
+        .onChange(of: findQuery) { _, _ in selectFindMatch(0) }
         .background {
             Button("") { openFind() }
                 .keyboardShortcut("f", modifiers: .command)
@@ -807,67 +808,15 @@ struct MapLocalEditorView: View {
     // MARK: - Find in mock response content
 
     private var findBar: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            TextField(L10n.string("mapLocal.find.placeholder"), text: $findQuery)
-                .textFieldStyle(.plain)
-                .frame(width: 140)
-                .focused($findFieldFocused)
-                .onSubmit { selectFindMatch(findMatchIndex + 1) }
-                .onKeyPress(.escape) {
-                    closeFind()
-                    return .handled
-                }
-                .onChange(of: findQuery) { _, _ in selectFindMatch(0) }
-            findCountLabel
-            Button {
-                selectFindMatch(findMatchIndex - 1)
-            } label: {
-                Image(systemName: "chevron.up")
-            }
-            .disabled(findMatches.isEmpty)
-            .accessibilityLabel(Text("mapLocal.find.previous"))
-            Button {
-                selectFindMatch(findMatchIndex + 1)
-            } label: {
-                Image(systemName: "chevron.down")
-            }
-            .disabled(findMatches.isEmpty)
-            .accessibilityLabel(Text("mapLocal.find.next"))
-            Button {
-                closeFind()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Text("mapLocal.find.close"))
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color(NSColor.separatorColor), lineWidth: 1)
+        FindBarView(
+            query: $findQuery,
+            matchIndex: findMatchIndex,
+            matchCount: findMatches.count,
+            isFocused: $findFieldFocused,
+            onPrevious: { selectFindMatch(findMatchIndex - 1) },
+            onNext: { selectFindMatch(findMatchIndex + 1) },
+            onClose: closeFind
         )
-    }
-
-    @ViewBuilder
-    private var findCountLabel: some View {
-        if findMatches.isEmpty {
-            if !findQuery.isEmpty {
-                Text("mapLocal.find.noMatches")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            Text(L10n.format("mapLocal.find.matchCount", findMatchIndex + 1, findMatches.count))
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-        }
     }
 
     private func openFind() {
@@ -885,17 +834,7 @@ struct MapLocalEditorView: View {
     /// (what `NSTextView.selectedRange` consumes). Bounds the sweep for very large bodies.
     private var findMatches: [NSRange] {
         guard showFind, !findQuery.isEmpty else { return [] }
-        let content = responseContent as NSString
-        var matches: [NSRange] = []
-        var searchRange = NSRange(location: 0, length: content.length)
-        while searchRange.location < content.length, matches.count < 10_000 {
-            let found = content.range(of: findQuery, options: .caseInsensitive, range: searchRange)
-            guard found.location != NSNotFound, found.length > 0 else { break }
-            matches.append(found)
-            let next = found.location + found.length
-            searchRange = NSRange(location: next, length: content.length - next)
-        }
-        return matches
+        return FindMatches.ranges(in: responseContent, query: findQuery)
     }
 
     private func selectFindMatch(_ index: Int) {
