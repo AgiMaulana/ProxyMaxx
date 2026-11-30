@@ -106,7 +106,10 @@ proxymaxx-cli paths
 
 HTTP/2 stream decoding is on by default (see `docs/http2.md`). `--no-http2` relays h2
 tunnels verbatim and captures them as one opaque connection-level flow; `--http2` states
-the choice explicitly, and the two flags are mutually exclusive.
+the choice explicitly, and the two flags are mutually exclusive. Decoding also covers
+plaintext tunnels whose client speaks h2c prior knowledge (#99): a CONNECT or SOCKS5
+tunnel to a cleartext h2 service is decoded per stream and tagged undecrypted — with
+`--no-http2` those tunnels run verbatim with no capture at all.
 
 `--client-h2` (mutually exclusive with `--no-client-h2`) serves HTTP/2 to clients that
 connect to the listener itself speaking the h2c prior-knowledge preface (#98): the proxy

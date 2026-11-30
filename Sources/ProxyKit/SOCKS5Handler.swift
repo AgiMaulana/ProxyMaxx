@@ -232,7 +232,7 @@ final class SOCKS5Handler: ChannelInboundHandler, RemovableChannelHandler {
         // place: the engine reads it at the switch, so anything that arrives while the
         // certificate is prepared goes with the rest.
         guard intercept else {
-            engine.beginOpaqueTunnel(channel: channel, target: target, replay: { self.takePending() })
+            engine.beginOpaqueTunnel(channel: channel, target: target, replay: { self.takePending() }, clientApp: self.clientApp)
             return
         }
 
@@ -250,7 +250,7 @@ final class SOCKS5Handler: ChannelInboundHandler, RemovableChannelHandler {
                 switch result {
                 case .success(let sslContext):
                     guard let sslContext else {
-                        engine.beginOpaqueTunnel(channel: channel, target: target, replay: { self.takePending() })
+                        engine.beginOpaqueTunnel(channel: channel, target: target, replay: { self.takePending() }, clientApp: self.clientApp)
                         return
                     }
                     do {

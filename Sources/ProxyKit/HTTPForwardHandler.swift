@@ -9,7 +9,12 @@ import RuleKit
 ///
 /// Inbound bytes are consumed here and never propagated down the pipeline, so the stale
 /// HTTP handler that follows it never sees them.
-final class TunnelRelayHandler: ChannelInboundHandler {
+///
+/// A relay whose peer is withheld buffers instead of forwarding. The h2c tunnel (#99)
+/// uses that as its origin-side holding pen: the peer is wired only when the tunnel's
+/// protocol is decided, and until then the origin's first bytes tell the engine whether
+/// a client that has sent nothing is ever going to.
+final class TunnelRelayHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = ByteBuffer
 
     private let lock = NSLock()
@@ -20,6 +25,11 @@ final class TunnelRelayHandler: ChannelInboundHandler {
     /// Invoked at most once, when this side of the relay sees the connection end. The
     /// h2 pass-through uses it to close the tunnel's connection-level flow.
     var onClosed: (() -> Void)?
+    /// Invoked at most once, when the first byte is buffered for want of a peer — the
+    /// moment an origin speaks before the tunnel's protocol is decided (#99). Fires on
+    /// this channel's event loop.
+    var onPendingStart: (() -> Void)?
+    private var reportedPendingStart = false
 
     var peer: Channel? {
         get {
@@ -46,8 +56,13 @@ final class TunnelRelayHandler: ChannelInboundHandler {
             lock.unlock()
             peer.writeAndFlush(NIOAny(IOData.byteBuffer(buffer)), promise: nil)
         } else {
+            let firstPending = !reportedPendingStart
+            reportedPendingStart = true
             pending.append(buffer)
             lock.unlock()
+            if firstPending {
+                onPendingStart?()
+            }
         }
     }
 
@@ -60,6 +75,34 @@ final class TunnelRelayHandler: ChannelInboundHandler {
         reportClosed()
         peer?.close(promise: nil)
         context.close(promise: nil)
+    }
+
+    /// Everything buffered for the peer so far, handed over and forgotten.
+    ///
+    /// The h2c tunnel asks for this at the moment it replaces the relay with the origin
+    /// leg's h2 stack, so bytes the origin sent while the protocol was undecided are
+    /// replayed into that stack rather than stranded here (#99).
+    func takePending() -> ByteBuffer? {
+        lock.lock()
+        let buffered = pending
+        pending.removeAll()
+        lock.unlock()
+        guard !buffered.isEmpty else { return nil }
+        var combined = buffered[0]
+        for buffer in buffered.dropFirst() {
+            var chunk = buffer
+            combined.writeBuffer(&chunk)
+        }
+        return combined
+    }
+
+    /// Buffered bytes are handed over by `takePending` before the removal is over, so
+    /// the pipeline can let this handler go as soon as it is asked to.
+    func removeHandler(
+        context: ChannelHandlerContext,
+        removalToken: ChannelHandlerContext.RemovalToken
+    ) {
+        context.leavePipeline(removalToken: removalToken)
     }
 
     private func reportClosed() {
@@ -209,7 +252,7 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                             clientApp: self.clientApp
                         )
                     } else {
-                        engine.beginOpaqueTunnel(channel: channel, target: target)
+                        engine.beginOpaqueTunnel(channel: channel, target: target, clientApp: self.clientApp)
                     }
                 }
             case .failure(let error):

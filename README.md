@@ -98,8 +98,12 @@ There is no Mac App Store build.
   requests and responses are captured and shown.
 - **HTTP/2**: when the client and origin negotiate h2, the tunnel is decoded into one
   captured flow per stream — method, path, headers, bodies and trailers — with the same
-  capture caps and Map Local / cURL tooling as HTTP/1.1. Server pushes are refused
-  without breaking the connection; the flag can be turned off in Settings.
+  capture caps and Map Local / cURL tooling as HTTP/1.1. The streams of one connection
+  share a connection number, so what a browser multiplexed over a single tunnel groups
+  together in the list. Cleartext h2c prior-knowledge tunnels (CONNECT or SOCKS5 to a
+  plaintext h2 service, such as an internal gRPC endpoint) are decoded the same way and
+  shown as undecrypted traffic. Server pushes are refused without breaking the
+  connection; the flag can be turned off in Settings.
 - Opaque tunnelling for hosts excluded from SSL Proxying, relayed byte for byte.
 
 ### Traffic inspection
@@ -435,7 +439,7 @@ Sources/
   ClientKit     Per-connection process attribution, app identity and icon lookup
   CertKit       Root CA and per-host leaf generation, caching, on-disk storage
   RuleKit       Wildcard matching, MatchingRule, SSLProxyingPolicy, Map Local rules, RuleStore
-  ProxyKit      NIO proxy engine: CONNECT, TLS MITM, opaque relay, flow recording
+  ProxyKit      NIO proxy engine: CONNECT, TLS MITM, opaque relay, HTTP/2 decode, flow recording
   SystemKit     networksetup system proxy, certificate trust, the browser bridge
   CodeGenKit    request code generation (Copy as cURL)
   Branding      the app icon and accent
@@ -450,7 +454,8 @@ Tests/
   FlowKitTests      flow models and formatting
   ClientKitTests    socket ownership matching and app identity
   RuleKitTests      matching rules, Map Local resolution, registry and IPC, session log
-  ProxyKitTests     end-to-end MITM, opaque tunnel, plain HTTP, Map Local and WebSocket via curl
+  ProxyKitTests     end-to-end MITM, HTTP/2 decode, h2c tunnels, opaque tunnel, plain HTTP,
+                    Map Local and WebSocket, driven with real curl and h2 clients
   SystemKitTests    the Android installer, browser bridge and CLI companion
 ```
 

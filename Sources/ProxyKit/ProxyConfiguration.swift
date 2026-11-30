@@ -30,11 +30,14 @@ public struct ProxyConfiguration: Sendable {
     public var connectTimeoutSeconds: Int
     /// Time allowed for an upstream response to complete.
     public var requestTimeoutSeconds: Int
-    /// Decode intercepted HTTP/2 into per-stream flows (#82). Default on since the
-    /// Phase 5 rollout (#84): the hardening gates (edge frames, caps parity, emit
+    /// Decode HTTP/2 into per-stream flows: intercepted tunnels negotiated over ALPN
+    /// (#82), and — since #99 — plaintext tunnels whose client opens with the RFC 7540
+    /// §3.5 prior-knowledge preface (h2c through CONNECT or SOCKS5). Default on since
+    /// the Phase 5 rollout (#84): the hardening gates (edge frames, caps parity, emit
     /// budgets, browser interop) passed with the decode path live. Explicitly turning
-    /// it off restores the Phase 1 behavior, where h2 tunnels are relayed verbatim and
-    /// captured only as connection-level flows with opaque bodies.
+    /// it off restores verbatim relaying everywhere: h2 tunnels are captured only as
+    /// connection-level flows with opaque bodies, and h2c tunnels are relayed
+    /// opaquely with no capture at all, exactly as before the feature existed.
     public var http2DecodingEnabled: Bool
     /// Serve HTTP/2 to clients that connect directly to the listener speaking the
     /// h2c prior-knowledge preface (#98) — the proxy as an H2 server on the direct leg,

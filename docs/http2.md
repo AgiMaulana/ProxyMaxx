@@ -88,10 +88,43 @@ Verified through the engine with decode on, sessions read from `session.ndjson`:
 nghttp2.org was excluded from the matrix because its httpbin backend returned 502
 directly at the time of testing (not a proxy issue).
 
+## h2c tunnels (#99)
+
+The last deferred item from the epic: cleartext prior-knowledge h2 inside plaintext
+tunnels — the case where no ALPN ever runs. A client that opens a CONNECT tunnel to a
+host excluded from SSL Proxying (or reaches the target through SOCKS5 without TLS) and
+then sends the RFC 7540 §3.5 preface into the tunnel gets the same per-stream decode as
+the MITM leg: `NIOHTTP2Handler` as an h2 server toward the client and as an h2 client
+toward the origin, both over the cleartext tunnel, with the shared capture in between.
+Map Local, body caps, window replenishment, GOAWAY/RST lifecycle, and per-connection
+grouping all apply as on the intercepted leg.
+
+The **capture tag** is what separates these flows from the MITM leg's: `isIntercepted`
+is false (no TLS was ever terminated — the UI/CLI show them as undecrypted) and the
+scheme is the h2c client's own `:scheme` (`http`). The version string stays `HTTP/2`,
+which is what the traffic is.
+
+Classification is per connection, from the client's first bytes:
+
+- A preface match switches that tunnel to the decode path; a diagnostic names it
+  (`h2c prior-knowledge detected on plaintext tunnel to host:port`).
+- Anything else keeps the verbatim relay byte-for-byte — TLS through an excluded host,
+  echo protocols, banner-first clients all behave exactly as before the sniff existed.
+- The origin's side is held until the decision so an origin that speaks on accept
+  (which a prior-knowledge h2c origin does — its SETTINGS must be its opening frame)
+  cannot desync a client leg that is about to become an h2 endpoint. When the origin
+  speaks while the client has sent nothing, a short grace follows before the tunnel is
+  settled as a plain relay — enough that a busy h2c client is still captured, cheap for
+  a banner-first protocol that was waiting for the greeting anyway.
+
+`http2DecodingEnabled: false` skips the classification entirely: the relay runs
+verbatim, h2c still works end to end, and nothing is captured.
+
 ## Out of scope (per the epic)
 
-WebSocket over h2 extended CONNECT (RFC 8441), h2c cleartext prior-knowledge toward
-origins, and UI per-stream grouping for multiplexed connections.
+WebSocket over h2 extended CONNECT (RFC 8441) remains pinned to its fallback (#97).
+h2c cleartext prior-knowledge, listed here as deferred since the epic, shipped as the
+section above.
 
 ## Client-leg h2 (#98)
 
