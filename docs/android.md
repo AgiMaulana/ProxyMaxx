@@ -51,6 +51,25 @@ the installer's own consent question is answered from it, which is why its adb c
 An emulator built from a **Google APIs** image needs none of this. If you can choose, choose
 that one.
 
+### After an emulator reboot
+
+The system store the installer writes to is a tmpfs over `/system/etc/security/cacerts`,
+bind-mounted into each app's mount namespace, so a reboot clears the certificate while the
+device — and the tunnel, which reconnects on its own — keep working. Interception then fails
+every TLS handshake with `Trust anchor for certification path not found`, which apps report as
+no internet at all rather than as a certificate problem.
+
+Two guards cover that:
+
+- The guide reads the selected device's system store on every refresh and, when the CA is gone,
+  shows a **reinstall** banner above the install buttons.
+- The tunnel app checks the system store before connecting. If the CA is missing it refuses to
+  connect and says why, so a reboot cannot leave the device offline. Repair it from the guide,
+  then connect again.
+
+The user-store copy survives a reboot, but an app that ships its own network-security-config
+only accepts the system store, so it is not a substitute.
+
 ## Physical devices
 
 **Android → Open Android Device Guide** covers the manual steps: set the Wi-Fi proxy to this

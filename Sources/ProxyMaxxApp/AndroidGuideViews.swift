@@ -250,6 +250,10 @@ private struct InstallCard: View {
 
     var body: some View {
         StepCard(number: 3, title: "android.emulator.step.install", active: active) {
+            if model.androidNeedsCertificateRepair {
+                CertificateRepairNotice()
+            }
+
             if model.androidFinished, model.androidError == nil {
                 Notice(tone: .success, text: L10n.string("android.emulator.installed"))
             } else if model.androidError != nil, !model.androidBusy {
@@ -323,6 +327,28 @@ private struct InstallCard: View {
             }
 
             Spacer(minLength: 0)
+        }
+    }
+}
+
+/// The reboot banner, with the repair it asks for.
+///
+/// The installer's system store is a tmpfs over `/system/etc/security/cacerts`, bind-mounted
+/// into app namespaces, so an emulator restart clears the CA while the device — and a tunnel
+/// that reconnects — keep working. Interception then fails every TLS handshake with "Trust
+/// anchor for certification path not found", which looks like no internet in every app. The
+/// one-click repair is the same install the user already ran.
+private struct CertificateRepairNotice: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Notice(tone: .warning, text: L10n.string("android.emulator.trustMissing"))
+            Button("android.emulator.repairTrust") {
+                model.installCertificateOnAndroid()
+            }
+            .controlSize(.large)
+            .disabled(model.androidBusy)
         }
     }
 }

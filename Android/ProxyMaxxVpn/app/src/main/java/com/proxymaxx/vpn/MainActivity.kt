@@ -55,6 +55,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,10 +70,13 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.proxymaxx.vpn.theme.PrimaryPurple
 import com.proxymaxx.vpn.theme.ProxyMaxxVPNTheme
 import com.proxymaxx.vpn.vpn.ProxyMaxxVpnService
+import com.proxymaxx.vpn.vpn.SystemTrust
 import com.proxymaxx.vpn.vpn.VpnConfig
 import com.proxymaxx.vpn.vpn.VpnConfigStore
 
@@ -172,6 +176,16 @@ private fun VpnScreen(
     onDisconnect: () -> Unit,
 ) {
     val connected by ProxyMaxxVpnService.isConnected.collectAsStateWithLifecycle()
+    val lastProblem by ProxyMaxxVpnService.lastProblem.collectAsStateWithLifecycle()
+
+    // Checked on resume so repairing the certificate on the Mac is picked up by coming back
+    // to this screen, without needing to reconnect first.
+    var trustState by remember { mutableStateOf(SystemTrust.systemRootState()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { trustState = SystemTrust.systemRootState() }
+
+    // The service refuses on its own; this is what the screen says before the tap as well.
+    val trustMissing = !connected &&
+        (trustState == SystemTrust.State.MISSING || lastProblem == SystemTrust.State.MISSING)
 
     var host by rememberSaveable { mutableStateOf(initialConfig.proxyHost) }
     var socksPort by rememberSaveable { mutableStateOf(initialConfig.socksPort.toString()) }
@@ -249,7 +263,41 @@ private fun VpnScreen(
             }
         }
 
-        // 2. Session Hero Card with smooth background and elevation animation
+        // 2. Missing-certificate warning: interception without a trusted CA fails every
+        // HTTPS request while the device still claims a working network.
+        if (trustMissing) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                ),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "System certificate missing",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    Text(
+                        text = "This device's system trust store no longer has the ProxyMaxx CA, " +
+                            "so HTTPS would fail with \"Trust anchor for certification path not " +
+                            "found\" in every app. Run Install certificate & proxy in ProxyMaxx, " +
+                            "then connect again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            }
+        }
+
+        // 3. Session Hero Card with smooth background and elevation animation
         Card(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(
@@ -310,7 +358,7 @@ private fun VpnScreen(
                             )
                         }
                     },
-                    enabled = connected || valid,
+                    enabled = connected || (valid && !trustMissing),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp),

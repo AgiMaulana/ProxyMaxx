@@ -412,6 +412,8 @@
 "android.emulator.refreshHelp" = "Re-read the connected emulators and devices";
 "android.emulator.copyCommand" = "Copy command";
 "android.emulator.installed" = "Install complete. The certificate and proxy are set up on this emulator.";
+"android.emulator.trustMissing" = "This emulator's system certificate store no longer has the ProxyMaxx CA. A reboot clears it — it lives in memory on the device — while the tunnel can reconnect, so HTTPS from every app fails with \"Trust anchor for certification path not found\". Reinstall to restore it.";
+"android.emulator.repairTrust" = "Reinstall certificate & proxy";
 "android.emulator.installing" = "Installing…";
 "android.emulator.stepCounter" = "Step %lld of %lld";
 "android.emulator.keepStudioOpen" = "Keep Android Studio open. The emulator will restart during this step.";
