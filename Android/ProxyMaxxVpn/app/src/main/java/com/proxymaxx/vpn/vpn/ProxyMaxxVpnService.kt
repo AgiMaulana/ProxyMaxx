@@ -98,6 +98,17 @@ class ProxyMaxxVpnService : VpnService() {
         // process, which the platform reports as ForegroundServiceDidNotStartInTime.
         startForegroundNotification(config)
 
+        // Intercepting without a trusted CA is worse than not connecting: every app's HTTPS
+        // fails while the device still reports a working network. Refusing here is what keeps
+        // an emulator that rebooted — which clears the CA but not this app — online.
+        if (config.proxyModeEnabled && SystemTrust.systemRootState() == SystemTrust.State.MISSING) {
+            Log.e(TAG, "no ProxyMaxx CA in the system trust store; refusing to intercept TLS")
+            problem.value = SystemTrust.State.MISSING
+            stopTunnel()
+            return
+        }
+        problem.value = null
+
         val established = try {
             Builder()
                 .setSession(SESSION_NAME)
@@ -245,5 +256,13 @@ class ProxyMaxxVpnService : VpnService() {
 
         /** True while the tunnel is up, so the UI can reflect the real service state. */
         val isConnected: StateFlow<Boolean> = connected.asStateFlow()
+
+        private val problem = MutableStateFlow<SystemTrust.State?>(null)
+
+        /**
+         * Why the last start was refused, so the screen can say it rather than showing a
+         * silent "Disconnected". Cleared once a start is attempted again.
+         */
+        val lastProblem: StateFlow<SystemTrust.State?> = problem.asStateFlow()
     }
 }

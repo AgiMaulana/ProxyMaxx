@@ -377,6 +377,16 @@ final class AppModel: ObservableObject {
     /// Whether the selected device's ADB shell is already root, read when the guide opens and
     /// after each run. Read-only; the guide uses it to say "Rooted" rather than guess.
     @Published private(set) var androidRooted = false
+    /// Whether the selected device's **system** trust store still holds the ProxyMaxx CA.
+    ///
+    /// Nil while unknown, or when the probe could not run. False is the reboot case: the
+    /// installer's system store is a tmpfs, so the CA is gone while the device, and a tunnel
+    /// that reconnects after the reboot, are not. Intercepting then fails every TLS handshake
+    /// with "Trust anchor for certification path not found", which reads as no internet.
+    @Published private(set) var androidSystemCertificateInstalled: Bool?
+    /// Whether the tunnel app is installed on the selected device. Its presence is what makes
+    /// the reboot warning meaningful: a device that was never set up has no missing CA to fix.
+    @Published private(set) var androidTunnelInstalled: Bool?
     /// The last Android setup failure. Shown inside the guide, not as an app alert: the
     /// guide is a sheet, so an alert attached to the main window would only appear after
     /// the sheet closes, which reads as the click having done nothing.
@@ -1153,6 +1163,37 @@ final class AppModel: ObservableObject {
             androidSerial = AndroidToolchain.preferredDevice(in: listed)?.serial
         }
         refreshAndroidRootState()
+        refreshAndroidCertificateState()
+    }
+
+    /// Ask the selected device whether the ProxyMaxx CA is in its system trust store.
+    ///
+    /// One `adb shell test` per refresh, keyed on the selected serial so a late answer for a
+    /// device the user has since switched away from is dropped. A probe that cannot run
+    /// leaves the answer nil rather than claiming the certificate is missing.
+    private func refreshAndroidCertificateState() {
+        guard let serial = androidSerial else {
+            androidSystemCertificateInstalled = nil
+            androidTunnelInstalled = nil
+            return
+        }
+        let pem = authority?.certificatePEM
+            ?? (try? CertificateStorage.loadOrCreate())?.certificatePEM
+        Task { @MainActor [weak self] in
+            let state = await Task.detached { () -> (installed: Bool?, tunnel: Bool?) in
+                let installed: Bool?
+                if let pem,
+                   let fileName = AndroidCertificateProbe.systemStoreFileName(forPEMCertificate: pem) {
+                    installed = AndroidCertificateProbe.systemStoreHasCertificate(serial: serial, fileName: fileName)
+                } else {
+                    installed = nil
+                }
+                return (installed, AndroidCertificateProbe.tunnelInstalled(serial: serial))
+            }.value
+            guard let self, self.androidSerial == serial else { return }
+            self.androidSystemCertificateInstalled = state.installed
+            self.androidTunnelInstalled = state.tunnel
+        }
     }
 
     /// Ask the selected device whether its shell is root. Off the main actor, because it is
@@ -1176,6 +1217,17 @@ final class AppModel: ObservableObject {
     var androidSelectedDeviceIsRunning: Bool {
         guard let serial = androidSerial else { return false }
         return androidRunningSerials.contains(serial)
+    }
+
+    /// True when the target is set up for capture but its system trust store no longer holds
+    /// the ProxyMaxx CA — what an emulator reboot leaves behind. Manual and Revert do not
+    /// install anything, so the warning would have nothing to act on there; a device with no
+    /// tunnel app was never set up, so it has no missing certificate to repair.
+    var androidNeedsCertificateRepair: Bool {
+        guard !androidBusy, androidSelectedDevice != nil else { return false }
+        guard androidMode != .manual, androidMode != .revert else { return false }
+        guard androidFinished || androidTunnelInstalled == true else { return false }
+        return androidSystemCertificateInstalled == false
     }
 
     /// The install's steps, from the script's own numbered lines.
