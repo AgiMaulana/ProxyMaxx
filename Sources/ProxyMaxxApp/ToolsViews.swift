@@ -644,7 +644,7 @@ struct SettingsView: View {
             }
             Spacer(minLength: 0)
             Button("settings.privacyInfo") {
-                if let url = URL(string: "https://github.com/AgiMaulana/ProxyMaxx/blob/main/docs/privacy.md") {
+                if let url = URL(string: "https://agimaulana.github.io/ProxyMaxx/docs/privacy.html") {
                     NSWorkspace.shared.open(url)
                 }
             }

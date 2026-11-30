@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="$title$ — ProxyMaxx documentation">
+  <meta name="theme-color" content="#0b1423">
+  <meta property="og:title" content="$title$ | ProxyMaxx">
+  <meta property="og:description" content="$title$ — ProxyMaxx documentation">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://agimaulana.github.io/ProxyMaxx/docs/$slug$.html">
+  <meta name="twitter:card" content="summary">
+  <title>$title$ | ProxyMaxx</title>
+  <link rel="icon" href="$root$assets/app-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="$root$styles.css?v=3">
+  <script src="$root$script.js?v=3" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="nav shell" aria-label="Main navigation">
+      <a class="brand" href="$root$" aria-label="ProxyMaxx home">
+        <img src="$root$assets/app-icon.svg" alt="" width="36" height="36">
+        <span>ProxyMaxx</span>
+      </a>
+      <button class="menu-button" type="button" aria-expanded="false" aria-controls="nav-links">Menu</button>
+      <div class="nav-links" id="nav-links">
+        <a href="$root$">Home</a>
+        <a href="./" aria-current="page">Docs</a>
+        <a href="https://github.com/AgiMaulana/ProxyMaxx">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <article class="doc">
+      <header class="doc-heading">
+        $if(index)$<p class="kicker">Documentation</p>$else$<nav class="doc-back" aria-label="Breadcrumb"><a href="./">Documentation</a></nav>$endif$
+        <h1>$title$</h1>
+      </header>
+      $body$
+    </article>
+  </main>
+
+  <footer class="footer shell">
+    <div>
+      <a class="brand" href="$root$"><img src="$root$assets/app-icon.svg" alt="" width="32" height="32"><span>ProxyMaxx</span></a>
+      <p>Free and open source under the MIT licence.</p>
+    </div>
+    <div class="footer-links">
+      <a href="./">Documentation</a>
+      <a href="https://github.com/AgiMaulana/ProxyMaxx">Source</a>
+      <a href="https://github.com/AgiMaulana/ProxyMaxx/releases/latest">Releases</a>
+      <a href="https://github.com/AgiMaulana/ProxyMaxx/issues">Issues</a>
+      <a href="https://github.com/AgiMaulana/ProxyMaxx/blob/main/LICENSE">Licence</a>
+    </div>
+  </footer>
+</body>
+</html>
