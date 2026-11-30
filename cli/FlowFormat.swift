@@ -29,6 +29,10 @@ enum FlowFormat {
         /// HTTP/1.1 traffic, and omitted from the line entirely so older parsers see no
         /// change.
         var connection: Int?
+        /// The HTTP version the request spoke — `HTTP/1.1` or `HTTP/2` — so an h2 flow
+        /// is distinguishable from an HTTP/1.1 one without reading `--flow-mode full`
+        /// (#94).
+        var httpVersion: String
         var request: FullMessage?
         var response: FullMessage?
         var webSocketMessages: [WebSocketLine]?
@@ -74,6 +78,7 @@ enum FlowFormat {
             contentType: flow.response?.contentType?.essence,
             clientApp: flow.clientApp?.name,
             connection: flow.connectionID,
+            httpVersion: flow.request.httpVersion,
             request: nil,
             response: nil,
             webSocketMessages: nil
@@ -99,7 +104,15 @@ enum FlowFormat {
     static func text(_ flow: Flow) -> String {
         let status = flow.error != nil ? "ERR" : (flow.statusCode.map(String.init) ?? "…")
         let duration = flow.timing.total.map { " · \(Int(($0 * 1000).rounded()))ms" } ?? ""
-        return "\(flow.method) \(status) \(flow.url)\(duration)"
+        return "\(flow.method) \(status) \(versionTag(flow.request.httpVersion)) \(flow.url)\(duration)"
+    }
+
+    /// The compact version tag the text line renders beside the status: `h2` for the
+    /// decoded HTTP/2 surfaces, `h1` for HTTP/1.x.
+    private static func versionTag(_ version: String) -> String {
+        if version.caseInsensitiveCompare("HTTP/2") == .orderedSame { return "h2" }
+        if version.hasPrefix("HTTP/1") { return "h1" }
+        return version.lowercased()
     }
 
     private static func webSocketLine(_ message: WebSocketMessage) -> WebSocketLine {

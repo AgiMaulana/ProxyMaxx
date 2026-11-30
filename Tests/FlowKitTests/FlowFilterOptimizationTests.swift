@@ -7,7 +7,8 @@ final class FlowFilterOptimizationTests: XCTestCase {
         method: String = "GET",
         statusCode: Int = 200,
         error: String? = nil,
-        isPinned: Bool = false
+        isPinned: Bool = false,
+        httpVersion: String = "HTTP/1.1"
     ) -> Flow {
         let uri = URL(string: url)!
         let scheme = uri.scheme ?? "https"
@@ -21,7 +22,7 @@ final class FlowFilterOptimizationTests: XCTestCase {
             host: host,
             port: port,
             path: path,
-            httpVersion: "HTTP/1.1",
+            httpVersion: httpVersion,
             headers: HTTPHeaders(),
             body: Data()
         )
@@ -86,6 +87,27 @@ final class FlowFilterOptimizationTests: XCTestCase {
         XCTAssertTrue(errorFilter.matches(errorFlow))
         XCTAssertTrue(errorFilter.matches(status500))
         XCTAssertFalse(errorFilter.matches(status200))
+    }
+
+    func testFilterMatchesHTTPVersion() {
+        let h2 = makeFlow(httpVersion: "HTTP/2")
+        let h1 = makeFlow()
+
+        let h2Filter = FlowFilter(httpVersion: "HTTP/2")
+        XCTAssertTrue(h2Filter.matches(h2))
+        XCTAssertFalse(h2Filter.matches(h1))
+
+        // Case-insensitive, like --method.
+        let lowercase = FlowFilter(httpVersion: "http/2")
+        XCTAssertTrue(lowercase.matches(h2))
+
+        // No filter matches both, and HTTP/1.1 flows pass a filter they are not named by.
+        let unset = FlowFilter()
+        XCTAssertTrue(unset.matches(h1))
+        XCTAssertTrue(unset.matches(h2))
+        let h1Filter = FlowFilter(httpVersion: "HTTP/1.1")
+        XCTAssertTrue(h1Filter.matches(h1))
+        XCTAssertFalse(h1Filter.matches(h2))
     }
 
     func testFilterAppliesToFlowCollection() {

@@ -99,6 +99,7 @@ enum FlowsCommand {
             filter.method = canonical
         }
         filter.onlyErrors = try boolValue(arguments, "errors-only") ?? false
+        if arguments.has("http2") { filter.httpVersion = "HTTP/2" }
 
         var choices: [(flag: String, selection: SidebarSelection)] = []
         if let host = arguments.value("host") { choices.append(("--host", .domain(host))) }
