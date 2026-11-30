@@ -3,7 +3,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="${1:-$root/_site}"
-template="$root/site/doc.html"
+template="$root/site/docs.html"
 docs="$root/docs"
 
 if ! command -v pandoc >/dev/null 2>&1; then
@@ -11,7 +11,7 @@ if ! command -v pandoc >/dev/null 2>&1; then
   exit 1
 fi
 
-mkdir -p "$out"
+mkdir -p "$out/docs"
 
 doc_title() {
   local title
@@ -78,10 +78,11 @@ while IFS= read -r src; do
     --template "$template" \
     --metadata title="$title" \
     --metadata slug="$slug" \
+    --metadata root="../" \
   | sed -E 's/href="([A-Za-z0-9_./-]+)\.md"/href="\1.html"/g' \
-    > "$out/$slug.html"
+    > "$out/docs/$slug.html"
   rm -f "$body"
-  echo "rendered $slug.html"
+  echo "rendered docs/$slug.html"
 done < <(doc_sources)
 
 index="$(mktemp)"
@@ -105,7 +106,8 @@ pandoc "$index" \
   --from gfm --to html5 --syntax-highlighting=none \
   --template "$template" \
   --metadata title="Documentation" \
-  --metadata slug="docs" \
+  --metadata slug="index" \
+  --metadata root="../" \
   --metadata index=true \
-  > "$out/docs.html"
-echo "rendered docs.html"
+  > "$out/docs/index.html"
+echo "rendered docs/index.html"

@@ -4,7 +4,7 @@
 
 **Website:** [agimaulana.github.io/ProxyMaxx](https://agimaulana.github.io/ProxyMaxx/)
 
-**Docs:** [agimaulana.github.io/ProxyMaxx/docs.html](https://agimaulana.github.io/ProxyMaxx/docs.html)
+**Docs:** [agimaulana.github.io/ProxyMaxx/docs](https://agimaulana.github.io/ProxyMaxx/docs/)
 
 **A free, open-source HTTP/HTTPS debugging proxy for macOS.** ProxyMaxx sits between an app
 or a device and the network, decrypts TLS, and shows you the decrypted traffic: headers,
@@ -368,7 +368,7 @@ first-launch balloon in the bottom-right corner or in **Settings → Privacy & D
 Events pass through a centralized sanitizer; intercepted
 traffic, headers, cookies, credentials, request URLs and log files are never sent. Two Sentry
 environments keep the data apart: `development` for debug builds and `production` for release
-bundles. See the [privacy and diagnostics page](https://agimaulana.github.io/ProxyMaxx/privacy.html)
+bundles. See the [privacy and diagnostics page](https://agimaulana.github.io/ProxyMaxx/docs/privacy.html)
 for the full collection policy, the excluded data, and Sentry's retention terms.
 
 ## Privileged operations (CA trust, system proxy)
