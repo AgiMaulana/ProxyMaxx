@@ -70,6 +70,10 @@ public struct AndroidInstallRequest: Sendable {
     public var enableMagisk: Bool
     public var serial: String?
     public var stateDirectory: URL
+    /// Run only the certificate step. Used to repair a system store a reboot cleared: the
+    /// proxy and the tunnel are already in place, and reinstalling them would restart the app
+    /// the user is debugging.
+    public var certificateOnly: Bool
 
     public init(
         mode: AndroidInstallMode,
@@ -80,7 +84,8 @@ public struct AndroidInstallRequest: Sendable {
         includePhysical: Bool = false,
         enableMagisk: Bool = true,
         serial: String? = nil,
-        stateDirectory: URL
+        stateDirectory: URL,
+        certificateOnly: Bool = false
     ) {
         self.mode = mode
         self.host = host
@@ -91,6 +96,7 @@ public struct AndroidInstallRequest: Sendable {
         self.enableMagisk = enableMagisk
         self.serial = serial
         self.stateDirectory = stateDirectory
+        self.certificateOnly = certificateOnly
     }
 }
 
@@ -122,7 +128,7 @@ public enum AndroidInstaller {
 
     /// The argument list handed to the script. Pure, so it can be asserted in tests.
     public static func arguments(for request: AndroidInstallRequest, paths: AndroidInstallPaths) -> [String] {
-        var arguments = ["-m", request.mode.scriptMode]
+        var arguments = ["-m", request.certificateOnly ? "certificate" : request.mode.scriptMode]
 
         if request.mode != .revert {
             arguments += ["-i", request.host, "-p", String(request.httpPort)]

@@ -399,6 +399,9 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(androidEnableMagisk, forKey: Self.androidMagiskDefaultsKey)
         }
     }
+    /// Serials already offered an automatic certificate repair this session, so a device that
+    /// cannot be repaired is not retried on every refresh.
+    private var androidAutoRepairedSerials: Set<String> = []
     private var androidStreamTask: Task<Void, Never>?
     private var androidProbeTask: Task<Void, Never>?
     /// The two guide windows. Held here so the menu and the toolbar can both open them.
@@ -696,6 +699,9 @@ final class AppModel: ObservableObject {
             self.flowStore.setCapturing(true)
             self.publishOwnershipAndBeginConsuming(engine: engine)
             self.startDeviceMonitor()
+            // One certificate check per start: a reboot clears the system store, and repairing
+            // it here means capture works before the user opens the guide.
+            self.refreshAndroidDevices()
             self.syncAttachMode()
             self.log("Proxy listening on 127.0.0.1:\(self.port)")
             if let boundSocksPort = engine.boundSocksPort {
@@ -1193,6 +1199,38 @@ final class AppModel: ObservableObject {
             guard let self, self.androidSerial == serial else { return }
             self.androidSystemCertificateInstalled = state.installed
             self.androidTunnelInstalled = state.tunnel
+            if state.installed == false, state.tunnel == true {
+                self.repairAndroidCertificateAutomatically(serial: serial)
+            }
+        }
+    }
+
+    /// Put the CA back on a device that was set up before and lost it to a reboot.
+    ///
+    /// Only the certificate step runs: the proxy and the tunnel are already in place, and a
+    /// full install would restart the app the user is debugging. Root is taken first with
+    /// `adb root`, which changes nothing on the device. When that fails the only route is
+    /// Magisk, which cold-boots the AVD — far too disruptive to start on its own — so the
+    /// banner's button is left as the way to ask for it.
+    private func repairAndroidCertificateAutomatically(serial: String) {
+        guard !androidBusy,
+              authority != nil,
+              androidMode != .manual,
+              androidMode != .revert,
+              !androidAutoRepairedSerials.contains(serial) else { return }
+        androidAutoRepairedSerials.insert(serial)
+
+        Task { @MainActor [weak self] in
+            let rooted = await Task.detached { AndroidToolchain.ensureRootShell(serial: serial) }.value
+            guard let self, self.androidSerial == serial, !self.androidBusy,
+                  self.androidMode != .manual, self.androidMode != .revert else { return }
+            guard rooted else {
+                self.appendAndroidLog([L10n.string("android.emulator.autoRepairNeedsRoot")])
+                return
+            }
+            self.androidShowsOutput = true
+            self.appendAndroidLog([L10n.string("android.emulator.autoRepair")])
+            self.runAndroid(mode: self.androidMode, certificateOnly: true)
         }
     }
 
@@ -1362,7 +1400,7 @@ final class AppModel: ObservableObject {
         return AndroidInstaller.commandLine(for: androidRequest(mode: androidMode), paths: paths)
     }
 
-    func androidRequest(mode: AndroidInstallMode) -> AndroidInstallRequest {
+    func androidRequest(mode: AndroidInstallMode, certificateOnly: Bool = false) -> AndroidInstallRequest {
         // Revert has to name the installed certificate in order to remove it, so the authority is
         // loaded even when the proxy is not running.
         let certificatePEM = authority?.certificatePEM
@@ -1376,7 +1414,8 @@ final class AppModel: ObservableObject {
             includePhysical: androidIncludePhysical,
             enableMagisk: androidEnableMagisk,
             serial: androidSerial,
-            stateDirectory: AndroidInstaller.stateDirectory()
+            stateDirectory: AndroidInstaller.stateDirectory(),
+            certificateOnly: certificateOnly
         )
     }
 
@@ -1390,7 +1429,7 @@ final class AppModel: ObservableObject {
         runAndroid(mode: .revert)
     }
 
-    private func runAndroid(mode: AndroidInstallMode) {
+    private func runAndroid(mode: AndroidInstallMode, certificateOnly: Bool = false) {
         guard !androidBusy else { return }
 
         if mode == .manual {
@@ -1419,7 +1458,7 @@ final class AppModel: ObservableObject {
         androidError = nil
         androidFinished = false
 
-        let request = androidRequest(mode: mode)
+        let request = androidRequest(mode: mode, certificateOnly: certificateOnly)
         let logURL = request.stateDirectory.appendingPathComponent("run.log")
         try? FileManager.default.createDirectory(at: request.stateDirectory, withIntermediateDirectories: true)
         try? FileManager.default.removeItem(at: logURL)

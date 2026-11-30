@@ -117,6 +117,17 @@ final class AndroidInstallerTests: XCTestCase {
         XCTAssertTrue(arguments.contains("--socks-port"))
     }
 
+    /// Repairing a CA that a reboot cleared must not reinstall the tunnel or reset the proxy:
+    /// only the certificate step runs.
+    func testCertificateOnlyRepairRunsTheCertificateMode() {
+        var repair = request(mode: .auto)
+        repair.certificateOnly = true
+
+        let arguments = AndroidInstaller.arguments(for: repair, paths: paths(magiskAssets: magisk(), tunnel: apk))
+
+        XCTAssertEqual(Array(arguments.prefix(2)), ["-m", "certificate"])
+    }
+
     func testRevertClearsRatherThanInstalls() {
         let arguments = AndroidInstaller.arguments(for: request(mode: .revert), paths: paths(magiskAssets: magisk(), tunnel: apk))
 

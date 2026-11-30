@@ -119,6 +119,18 @@ public enum AndroidToolchain {
         return result.output.trimmingCharacters(in: .whitespacesAndNewlines) == "0"
     }
 
+    /// Take root through `adb root` and report whether the shell ended up as root.
+    ///
+    /// `adb root` restarts adbd and leaves nothing behind, so it is safe to call before a
+    /// repair. It fails on a Play image, which is the answer the caller needs: without it the
+    /// only route is Magisk, and that cold-boots the emulator.
+    public static func ensureRootShell(serial: String) -> Bool {
+        guard let adb = adbPath(), !serial.isEmpty else { return false }
+        _ = try? Shell.run(adb, ["-s", serial, "root"])
+        _ = try? Shell.run(adb, ["-s", serial, "wait-for-device"])
+        return hasRootShell(serial: serial)
+    }
+
     /// The device to act on when none is named: the first emulator, else the first
     /// attached device. The guide and the CLI both use this, so they target the same one.
     public static func preferredDevice(in devices: [AndroidDevice]) -> AndroidDevice? {

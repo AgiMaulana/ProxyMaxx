@@ -62,7 +62,11 @@ no internet at all rather than as a certificate problem.
 Two guards cover that:
 
 - The guide reads the selected device's system store on every refresh and, when the CA is gone,
-  shows a **reinstall** banner above the install buttons.
+  repairs it on the spot: `adb root` (which changes nothing) followed by the certificate step
+  alone, so the proxy, the tunnel and the app being debugged are left as they are. When
+  `adb root` is unavailable — a Play AVD — the Magisk route would have to cold-boot the
+  emulator, so the guide shows a **Reinstall certificate & proxy** banner instead of doing that
+  on its own.
 - The tunnel app checks the system store before connecting. If the CA is missing it refuses to
   connect and says why, so a reboot cannot leave the device offline. Repair it from the guide,
   then connect again.

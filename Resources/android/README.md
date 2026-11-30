@@ -51,9 +51,9 @@ one. The user-store copy is a real file under `/data`, so a reboot would not und
 system-store copy is a tmpfs that a reboot clears on its own.
 
 Because of that, the guide probes the selected device's system store on every refresh
-(`AndroidCertificateProbe`) and offers a one-click reinstall when the CA is gone, and the tunnel
-app refuses to connect while the system store has no ProxyMaxx CA rather than intercepting TLS
-with an untrusted one.
+(`AndroidCertificateProbe`), repairs it automatically with `-m certificate` when `adb root`
+works, and otherwise offers a one-click reinstall. The tunnel app refuses to connect while the
+system store has no ProxyMaxx CA rather than intercepting TLS with an untrusted one.
 
 Note `-m proxy` is the escape hatch: it sets the proxy with **no** certificate and **no** root.
 HTTP is captured, HTTPS is not decrypted.
