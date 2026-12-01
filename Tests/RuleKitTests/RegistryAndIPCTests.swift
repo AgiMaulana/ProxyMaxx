@@ -54,6 +54,22 @@ final class ProxyRegistryTests: XCTestCase {
         XCTAssertNil(ProxyRegistry.read(directory: directory))
     }
 
+    func testDeadPidIsVisibleAsStale() throws {
+        // `stop` repairs a leftover system proxy only when it can prove the dead writer
+        // left it behind, so the hidden-on-dead-pid record must still be reachable.
+        let dead = ProxyRegistryEntry(owner: .app, pid: 999_999_999, httpPort: 9099, socksPort: nil)
+        try ProxyRegistry.write(dead, directory: directory)
+        XCTAssertNil(ProxyRegistry.read(directory: directory))
+        XCTAssertEqual(ProxyRegistry.readStale(directory: directory)?.httpPort, 9099)
+        XCTAssertEqual(ProxyRegistry.readStale(directory: directory)?.owner, .app)
+    }
+
+    func testLiveOwnerIsNotStale() throws {
+        let entry = ProxyRegistryEntry(owner: .cli, pid: ownPid, httpPort: 9090, socksPort: nil)
+        try ProxyRegistry.write(entry, directory: directory)
+        XCTAssertNil(ProxyRegistry.readStale(directory: directory))
+    }
+
     func testSocksPortIsOptional() throws {
         let entry = ProxyRegistryEntry(owner: .app, pid: ownPid, httpPort: 9090, socksPort: nil)
         try ProxyRegistry.write(entry, directory: directory)

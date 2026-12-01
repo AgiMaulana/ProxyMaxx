@@ -73,6 +73,18 @@ public enum ProxyRegistry {
         return entry
     }
 
+    /// The record on disk even when its writer is gone — the leftover from a crash, which
+    /// `read()` deliberately hides. Callers use it only to prove that a system proxy
+    /// pointing at this record's port is stale, then clear it.
+    public static func readStale(directory: URL? = nil) -> ProxyRegistryEntry? {
+        let fileURL = url(directory: directory)
+        guard let data = try? Data(contentsOf: fileURL),
+              let entry = try? decoder.decode(ProxyRegistryEntry.self, from: data),
+              !pidAlive(entry.pid)
+        else { return nil }
+        return entry
+    }
+
     /// Publish ownership. Called with the bound engine's ports right after binding.
     public static func write(_ entry: ProxyRegistryEntry, directory: URL? = nil) throws {
         let fileURL = url(directory: directory)
