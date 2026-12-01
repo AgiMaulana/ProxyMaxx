@@ -17,6 +17,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
     public var allowListRules: [BlockRule]
     public var isMapRemoteEnabled: Bool
     public var mapRemoteRules: [MapRemoteRule]
+    /// Protobuf decoding rules and whether the decoder runs at all.
+    public var isProtobufEnabled: Bool
+    public var protobufRules: [ProtobufRule]
 
     public init(
         isSSLProxyingEnabled: Bool = true,
@@ -29,7 +32,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
         isAllowListEnabled: Bool = true,
         allowListRules: [BlockRule] = [],
         isMapRemoteEnabled: Bool = true,
-        mapRemoteRules: [MapRemoteRule] = []
+        mapRemoteRules: [MapRemoteRule] = [],
+        isProtobufEnabled: Bool = false,
+        protobufRules: [ProtobufRule] = []
     ) {
         self.isSSLProxyingEnabled = isSSLProxyingEnabled
         self.sslProxyingPolicy = sslProxyingPolicy
@@ -42,6 +47,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         self.allowListRules = allowListRules
         self.isMapRemoteEnabled = isMapRemoteEnabled
         self.mapRemoteRules = mapRemoteRules
+        self.isProtobufEnabled = isProtobufEnabled
+        self.protobufRules = protobufRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -56,6 +63,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         case allowListRules
         case isMapRemoteEnabled
         case mapRemoteRules
+        case isProtobufEnabled
+        case protobufRules
     }
 
     /// Existing ordinary rules survive upgrades; imported ownership is optional.
@@ -76,6 +85,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         allowListRules = try container.decodeIfPresent([BlockRule].self, forKey: .allowListRules) ?? []
         isMapRemoteEnabled = try container.decodeIfPresent(Bool.self, forKey: .isMapRemoteEnabled) ?? true
         mapRemoteRules = try container.decodeIfPresent([MapRemoteRule].self, forKey: .mapRemoteRules) ?? []
+        isProtobufEnabled = try container.decodeIfPresent(Bool.self, forKey: .isProtobufEnabled) ?? false
+        protobufRules = try container.decodeIfPresent([ProtobufRule].self, forKey: .protobufRules) ?? []
     }
 
     /// Read a rule file, falling back to defaults when it is missing or corrupt.

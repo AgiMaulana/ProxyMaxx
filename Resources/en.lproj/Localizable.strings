@@ -723,3 +723,7 @@
 "compose.saveTitle" = "Save Request";
 "compose.saveHelp" = "Give the request a name so it can be found in the list.";
 "compose.deleteTitle" = "Delete Saved Request?";
+
+/* Flow inspector: a protobuf body names a message type no imported schema defines. */
+"inspector.schemaMissing" = "Schema missing";
+"inspector.schemaMissingHelp" = "A rule or the Content-Type names this message type, but no imported .desc defines it, so fields show as numbers. Import the descriptor set in Tools → Protobuf.";

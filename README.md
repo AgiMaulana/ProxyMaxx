@@ -117,7 +117,9 @@ There is no Mac App Store build.
 - Sidebar grouping by app, with the app icon and a flow count per app, alongside All,
   Pinned, Saved and Domain.
 - Flow inspector: the originating app with its bundle identifier and pid, request and
-  response headers, pretty, raw and hex bodies, JSON and form formatting, image preview,
+  response headers, pretty, raw and hex bodies, JSON and form formatting, a GraphQL
+  request's operation/variables/document, protobuf and gRPC bodies decoded by field
+  number or, with an imported `.desc` schema, by field name, image preview,
   timings, decryption state.
 - **Copy as cURL** for any request, from the inspector or the table's context menu.
 - **HAR export**: save one flow or everything the current filters show as an HTTP Archive
@@ -187,6 +189,28 @@ Invalid packages and duplicate identities are rejected before configuration chan
 ![The Create rule form, with URL matching above the mock response editor](docs/screenshots/mac-app-local-override-create-rule.png)
 
 ![The ZIP import preview, showing rule order and relative bundled response paths before activation](docs/screenshots/mac-app-local-override-import-bundle.png)
+
+### Protobuf
+
+Decode binary bodies with your own descriptor sets. Without a schema a body still
+renders, but by field number; with one, fields, nested messages and enums render by
+name.
+
+- **Schemas are `.desc` files**, the artifact
+  `protoc --include_imports --descriptor_set_out=schema.desc` produces. Import one with
+  `proxymaxx-cli protobuf import schema.desc`; importing the same file name replaces it
+  rather than duplicating.
+- **A rule names the message type**: match a URL and method like every other tool, then
+  say which message the request body is, and optionally a different one for the response.
+  `payload-mode` covers a single message, a `writeDelimitedTo` stream, or gRPC's five-byte
+  prefix per message, which `auto` detects from the content type.
+- **A body can also declare its own type** in the header —
+  `application/grpc+proto; messageType=demo.User` — which needs no rule at all.
+- **A missing schema is named, not hidden.** A rule that points at a type no imported
+  `.desc` defines still decodes by field number, and the inspector badges it
+  **Schema missing** so the gap is visible instead of looking like truncated output.
+- Every field added to `rules.json` decodes with a default, so a rule file written before
+  this tool existed still loads whole.
 
 ### Allow/Block list
 

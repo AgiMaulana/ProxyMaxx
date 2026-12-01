@@ -234,6 +234,7 @@ proxymaxx-cli rules map-local    list | get <id> | create <url> | update <id> | 
 proxymaxx-cli rules map-remote   <the same actions>
 proxymaxx-cli rules block-list   <the same actions>
 proxymaxx-cli rules allow-list   <the same actions>
+proxymaxx-cli rules protobuf     <the same actions>
 proxymaxx-cli rules ssl-proxying list
     | create --list include|exclude --pattern P
     | delete --list include|exclude --pattern P
@@ -316,6 +317,43 @@ proxymaxx-cli rules map-local create 'api.example.com/v1/*' --path /tmp/stub.jso
 ```
 
 `--input` reads the rule from stdin or a file when a shell hand-typed command is awkward.
+
+### Protobuf
+
+`protobuf` decodes binary bodies with the message types in your own `.desc` descriptor
+sets. Without a schema a body still renders, but by field number; with one, fields, nested
+messages and enums render by name.
+
+Make a descriptor set with `protoc` and import it once:
+
+```sh
+protoc --include_imports --descriptor_set_out=schema.desc -I proto proto/user.proto
+proxymaxx-cli protobuf import schema.desc
+proxymaxx-cli protobuf list            # schema files and every message type they define
+```
+
+Point at which bodies decode which way. A rule matches the shared URL/method pattern and
+names a message type; the request and response may differ:
+
+```sh
+proxymaxx-cli rules protobuf create 'api.example.com/users.*' --message-type demo.User
+proxymaxx-cli rules protobuf create 'api.example.com/*' \
+    --message-type demo.Request --response-message-type demo.Response --payload-mode delimited
+```
+
+A gRPC body is deframed automatically (`application/grpc`). A `writeDelimitedTo` stream
+needs `--payload-mode delimited`. A body may also declare its own type in the header —
+`application/grpc+proto; messageType=demo.User` — which needs no rule at all. A rule that
+names a type no imported schema defines reports `has_schema: false`, and the body still
+renders by field number.
+
+```sh
+proxymaxx-cli rules protobuf list [--enabled true|false]
+proxymaxx-cli rules protobuf update <id> --message-type demo.Other
+proxymaxx-cli rules protobuf delete <id>
+proxymaxx-cli rules protobuf enable | disable   # the whole tool, or one rule with <id>
+proxymaxx-cli protobuf delete schema.desc
+```
 
 ### Map Remote
 

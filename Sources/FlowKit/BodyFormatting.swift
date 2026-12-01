@@ -106,7 +106,16 @@ public enum BodyFormatting {
     ///
     /// Shared by the flow inspector and the diff view, so a comparison shows the same
     /// text a reader sees when inspecting either side.
-    public static func rendered(data: Data, contentType: MIMEType?, mode: BodyRenderMode, limit: Int) -> String {
+    ///
+    /// `protobuf` is the schema and message type a rule resolved for this body. With one,
+    /// fields render by name; without, a protobuf body still renders, by number.
+    public static func rendered(
+        data: Data,
+        contentType: MIMEType?,
+        mode: BodyRenderMode,
+        limit: Int,
+        protobuf: ProtobufDecodeContext? = nil
+    ) -> String {
         let activeData = data.count > limit ? data.prefix(limit) : data
         switch mode {
         case .hex:
@@ -114,6 +123,48 @@ public enum BodyFormatting {
         case .raw:
             return text(from: activeData, contentType: contentType) ?? ""
         case .pretty:
+            // Declared formats first: a gRPC body is binary wire data that no JSON or
+            // form branch can claim, and a GraphQL request is JSON whose envelope hides
+            // the document the reader actually wants.
+            if let contentType, contentType.isGRPC || contentType.isProtobuf {
+                if let protobuf {
+                    // gRPC frames each message; anything else is one message, or a
+                    // length-delimited stream when the rule says so.
+                    let decoded: String?
+                    if protobuf.isDelimited {
+                        decoded = ProtobufDecoding.rendered(
+                            activeData,
+                            messageType: protobuf.messageType,
+                            schema: protobuf.schema,
+                            isDelimited: true
+                        )
+                    } else if contentType.isGRPC {
+                        decoded = ProtobufDecoding.renderedGRPC(
+                            activeData,
+                            messageType: protobuf.messageType,
+                            schema: protobuf.schema
+                        )
+                    } else {
+                        decoded = ProtobufDecoding.rendered(
+                            activeData,
+                            messageType: protobuf.messageType,
+                            schema: protobuf.schema,
+                            isDelimited: false
+                        )
+                    }
+                    if let decoded { return decoded }
+                }
+                if let decoded = ProtobufFormatting.rendered(
+                    activeData,
+                    isGRPC: contentType.isGRPC,
+                    isWeb: contentType.isGRPCWeb
+                ) {
+                    return decoded
+                }
+            }
+            if let decoded = GraphQLFormatting.rendered(activeData, contentType: contentType) {
+                return decoded
+            }
             if contentType?.isJSON == true || isValidJSON(activeData) {
                 return prettyJSON(activeData) ?? (text(from: activeData, contentType: contentType) ?? "")
             }

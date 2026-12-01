@@ -188,6 +188,19 @@ enum Help {
       proxymaxx-cli maplocal on | off      Toggle the Map Local tool.
       proxymaxx-cli rules block-list  list | get <id> | create <url> | update <id>
                                       | delete <id> | enable [<id>] | disable [<id>]
+      proxymaxx-cli rules protobuf    list | get <id> | create <url> | update <id>
+                                      | delete <id> | enable [<id>] | disable [<id>]
+                           Decode Protobuf and gRPC bodies with your own schemas. Fields:
+                           --message-type, --response-message-type,
+                           --payload-mode auto|singleMessage|delimited, plus the shared
+                           --name --method --match --include-subpaths --enabled. A gRPC
+                           body is deframed automatically; a body that carries
+                           `messageType=` in its Content-Type needs no rule.
+      proxymaxx-cli protobuf list | import <schema.desc> | delete <fileName>
+                           Imported descriptor sets (protoc --include_imports
+                           --descriptor_set_out) and the message types they define. A
+                           schema is saved under Application Support/ProxyMaxx/protobuf;
+                           importing the same file name replaces it.
       proxymaxx-cli rules allow-list  <same actions>
                            Manage the Allow and Block lists. A block match is refused with
                            the rule's status and body (403 "Blocked by ProxyMaxx" by
@@ -565,5 +578,94 @@ final class InterruptFlag: @unchecked Sendable {
     var isInterrupted: Bool {
         lock.lock(); defer { lock.unlock() }
         return flag
+    }
+}
+
+/// Convert a `ProtobufRule` into the flat JSON object `rules protobuf` reads and writes.
+/// Field names: `url`, `method`, `match`, `include_subpaths`, `requestMessageType`,
+/// `responseMessageType`, `payloadMode`.
+enum ProtobufJSON {
+    static func object(_ rule: ProtobufRule) -> [String: Any] {
+        [
+            "id": rule.id.uuidString,
+            "name": rule.name,
+            "enabled": rule.isEnabled,
+            "method": rule.method.displayName,
+            "url": rule.url,
+            "match": rule.matchStyle.rawValue,
+            "include_subpaths": rule.includePath,
+            "requestMessageType": rule.requestMessageType,
+            "responseMessageType": rule.responseMessageType,
+            "payloadMode": rule.payloadMode.rawValue,
+        ]
+    }
+
+    static func apply(_ object: [String: Any], to rule: inout ProtobufRule) throws {
+        if let name = object["name"] as? String { rule.name = name }
+        if let enabled = object["enabled"] as? Bool { rule.isEnabled = enabled }
+        if let method = object["method"] as? String { rule.method = MethodMatch(method) }
+        if let url = object["url"] as? String { rule.url = url }
+        if let match = object["match"] as? String {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be one of contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
+        if let type = object["requestMessageType"] as? String { rule.requestMessageType = type }
+        if let type = object["responseMessageType"] as? String { rule.responseMessageType = type }
+        if let mode = object["payloadMode"] as? String {
+            guard let parsed = ProtobufPayloadMode(rawValue: mode) else {
+                throw CLIError("payloadMode must be auto|singleMessage|delimited")
+            }
+            rule.payloadMode = parsed
+        }
+    }
+}
+
+/// `proxymaxx-cli protobuf <action>` — imported `.desc` schemas.
+enum ProtobufCommand {
+    static func run(_ arguments: Arguments) async throws {
+        guard let action = arguments.positional.first else {
+            throw CLIError("protobuf needs an action (list|import|delete)", hint: "protobuf list|import <file.desc>|delete <fileName>")
+        }
+        let rest = arguments.after(action)
+        let store = arguments.value("store").map {
+            ProtobufSchemaStore(directory: URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath))
+        } ?? ProtobufSchemaStore()
+        switch action {
+        case "list":
+            let schemas = store.schemas()
+            RulesEnvelope.emit(tool: "protobuf", action: "list", data: [
+                "schemas": schemas.map { ["fileName": $0.fileName, "messageTypes": $0.messageTypes] },
+                "messageTypes": store.allMessageTypes(),
+            ])
+        case "import":
+            guard let path = rest.positional.first else {
+                throw CLIError("protobuf import needs a .desc path", hint: "protobuf import schema.desc")
+            }
+            let expanded = (path as NSString).expandingTildeInPath
+            do {
+                let schema = try store.importSchema(at: URL(fileURLWithPath: expanded))
+                RulesEnvelope.emit(tool: "protobuf", action: "import", data: [
+                    "fileName": schema.fileName,
+                    "messageTypes": schema.messageTypes,
+                ])
+            } catch {
+                RulesEnvelope.fail(tool: "protobuf", action: "import", code: "invalid_input", message: error.localizedDescription)
+            }
+        case "delete":
+            guard let fileName = rest.positional.first else {
+                throw CLIError("protobuf delete needs a schema file name", hint: "protobuf delete schema.desc")
+            }
+            do {
+                try store.removeSchema(fileName: fileName)
+                RulesEnvelope.emit(tool: "protobuf", action: "delete", data: ["fileName": fileName])
+            } catch {
+                RulesEnvelope.fail(tool: "protobuf", action: "delete", code: "not_found", message: error.localizedDescription)
+            }
+        default:
+            throw CLIError("protobuf has no '\(action)' action", hint: "list|import|delete")
+        }
     }
 }
