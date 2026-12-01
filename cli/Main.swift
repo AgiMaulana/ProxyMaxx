@@ -37,6 +37,8 @@ struct ProxyMaxxCLI {
                 try StopCommand.run(arguments.after(command))
             case "flows":
                 try await FlowsCommand.run(arguments.after(command))
+            case "compose":
+                try await ComposeCommand.run(arguments.after(command))
             case "status":
                 StatusCommand.printCurrent()
             case "report":

@@ -364,6 +364,7 @@ Scripts/build-cli.sh                            # -> Resources/proxymaxx-cli
 proxymaxx-cli serve --detach --port 9090         # fire-and-forget; returns at once
 proxymaxx-cli flows --host api.example.com --method POST
 proxymaxx-cli flows diff <id-a> <id-b> --format unified   # compare two captures
+proxymaxx-cli compose --url https://httpbin.org/get       # send one request
 proxymaxx-cli stop
 ```
 
