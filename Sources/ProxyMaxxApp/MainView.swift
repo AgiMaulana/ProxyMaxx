@@ -68,6 +68,9 @@ struct MainView: View {
         .sheet(isPresented: $model.showBlockListWindow) {
             BlockListView(rules: model.ruleStore) { model.applyRules() }
         }
+        .sheet(isPresented: $model.showMapRemoteWindow) {
+            MapRemoteView(rules: model.ruleStore) { model.applyRules() }
+        }
         .sheet(isPresented: $model.showCertificateSheet) {
             CertificatesView().environmentObject(model)
         }

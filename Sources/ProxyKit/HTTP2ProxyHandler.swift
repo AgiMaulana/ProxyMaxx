@@ -43,7 +43,9 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
     private struct Stream {
         // A CONNECT tunnel carries no capture and no per-request target of its own.
         let recorder: FlowRecorder?
-        let resolved: ResolvedTarget?
+        /// The origin this stream is dialled against. A Map Remote match replaces it
+        /// with the rule's destination; the captured request keeps the client's URL.
+        var resolved: ResolvedTarget?
 
         var body = Data()
         var sawRequestEnd = false
@@ -289,11 +291,14 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
             case .served(let resolution):
                 stream.isLocallyServed = true
                 scheduleLocalServe(streamID, response: resolution.response, source: resolution.sourceDescription, delay: resolution.delay, recorder: recorder)
+            case .remapped(let resolution):
+                recorder.markRemapped(resolution)
+                stream.resolved = HTTPForwardHandler.remappedTarget(resolution, fallback: resolved)
             case .blocked(let resolution):
                 stream.isLocallyServed = true
                 scheduleBlockedServe(streamID, response: resolution.response, source: resolution.sourceDescription, recorder: recorder)
             case .unusable(let ruleName, let reason):
-                engine.emit(.diagnostic("Map Local rule \"\(ruleName)\" skipped: \(reason)"))
+                engine.emit(.diagnostic("rule \"\(ruleName)\" skipped: \(reason)"))
             }
         }
         return stream
@@ -313,7 +318,11 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
 
         let request = recorder.current.request
         var upstreamHead = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: request.method), uri: resolved.path)
-        upstreamHead.headers = request.headers.nio
+        // The captured request keeps the client's URL; only the wire follows a remap, so
+        // the upstream is told which host it is actually serving.
+        var upstreamHeaders = request.headers
+        upstreamHeaders["Host"] = resolved.hostHeader
+        upstreamHead.headers = upstreamHeaders.nio
         let body = stream.body
 
         engine.connectUpstream(
@@ -674,7 +683,10 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
 /// closes the upstream once the response ends — the same per-request upstream
 /// discipline as the HTTP/1.1 direct path. A failure resets its stream, never the
 /// client connection.
-private final class UpstreamH1ToH2Relay: ChannelInboundHandler {
+///
+/// Shared with the decoded-tunnel Map Remote path, which gives one remapped stream its
+/// own upstream dial on an otherwise pass-through connection.
+final class UpstreamH1ToH2Relay: ChannelInboundHandler {
     typealias InboundIn = HTTPClientResponsePart
 
     private let clientChannel: Channel
@@ -690,7 +702,7 @@ private final class UpstreamH1ToH2Relay: ChannelInboundHandler {
         clientChannel: Channel,
         streamID: HTTP2StreamID,
         recorder: FlowRecorder,
-        engine: ProxyEngine,
+        engine: ProxyEngine?,
         host: String,
         onEnded: @escaping () -> Void
     ) {

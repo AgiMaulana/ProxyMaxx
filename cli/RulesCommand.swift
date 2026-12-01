@@ -11,12 +11,12 @@ import RuleKit
 /// `CommandIPC` when the app owns the proxy, the shared rule file otherwise.
 enum RulesCommand {
     /// Tools with a working rule set behind them.
-    static let supportedTools = ["map-local", "ssl-proxying", "block-list", "allow-list"]
+    static let supportedTools = ["map-local", "map-remote", "ssl-proxying", "block-list", "allow-list"]
     /// Every tool the shipped CLI names, so an agent gets the same vocabulary here and a
     /// precise "not in this build" instead of "unknown command" for the rest.
     static let knownTools = supportedTools + [
-        "map-remote", "breakpoint", "scripting", "network-condition",
-        "reverse-proxy", "block-list", "allow-list", "protobuf", "dns-spoofing",
+        "breakpoint", "scripting", "network-condition",
+        "reverse-proxy", "protobuf", "dns-spoofing",
     ]
 
     static func run(_ arguments: Arguments) async throws {
@@ -37,11 +37,12 @@ enum RulesCommand {
                 tool: tool,
                 action: action,
                 code: "unsupported",
-                message: "This build has no \(tool) tool yet; only map-local and ssl-proxying are implemented."
+                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list and ssl-proxying are implemented."
             )
         }
         switch tool {
         case "map-local": try await mapLocal(action: action, arguments: rest)
+        case "map-remote": try await mapRemote(action: action, arguments: rest)
         case "block-list": try await blockList(tool: tool, list: .block, action: action, arguments: rest)
         case "allow-list": try await blockList(tool: tool, list: .allow, action: action, arguments: rest)
         default: try await sslProxying(action: action, arguments: rest)
@@ -414,6 +415,220 @@ enum RulesCommand {
         if let body = arguments.value("body") { rule.message = body }
     }
 
+    // MARK: - Map Remote
+
+    private static func mapRemote(action: String, arguments: Arguments) async throws {
+        switch action {
+        case "list": try await listMapRemote(arguments)
+        case "get": try await getMapRemote(arguments)
+        case "create": try await createMapRemote(arguments)
+        case "update": try await updateMapRemote(arguments)
+        case "delete": try await deleteMapRemote(arguments)
+        case "enable": try await setMapRemoteEnabled(arguments, enabled: true)
+        case "disable": try await setMapRemoteEnabled(arguments, enabled: false)
+        default:
+            throw CLIError("map-remote has no '\(action)' action", hint: "list|get|create|update|delete|enable|disable")
+        }
+    }
+
+    /// The Map Remote rules and the master switch, from the app when it owns the engine
+    /// and from the rule file otherwise — the same transport the other tools use.
+    private static func mapRemoteSnapshot(_ arguments: Arguments) async throws -> (rules: [MapRemoteRule], enabled: Bool) {
+        guard RuleCommand.appOwned(for: arguments) else {
+            let file = try RuleCommand.loadRulesFile(RuleCommand.resolveRulesFile(arguments))
+            return (file.mapRemoteRules, file.isMapRemoteEnabled)
+        }
+        guard let result = try await RuleCommand.deliver(.listBundles, tool: "map-remote"),
+              let rules = result.mapRemoteRules else {
+            throw CLIError("the GUI app did not return its live Map Remote rules")
+        }
+        return (rules, true)
+    }
+
+    private static func listMapRemote(_ arguments: Arguments) async throws {
+        let snapshot = try await mapRemoteSnapshot(arguments)
+        var rules = snapshot.rules
+        if let only = try boolValue(arguments, "enabled") {
+            rules = rules.filter { $0.isEnabled == only }
+        }
+        RulesEnvelope.emit(
+            tool: "map-remote",
+            action: "list",
+            data: ["enabled": snapshot.enabled, "rules": rules.map(MapRemoteJSON.object)]
+        )
+    }
+
+    private static func getMapRemote(_ arguments: Arguments) async throws {
+        let snapshot = try await mapRemoteSnapshot(arguments)
+        guard let id = idArgument(arguments),
+              let rule = snapshot.rules.first(where: { $0.id == id })
+        else {
+            RulesEnvelope.fail(tool: "map-remote", action: "get", code: "not_found", message: "no rule with that id")
+        }
+        RulesEnvelope.emit(tool: "map-remote", action: "get", data: MapRemoteJSON.object(rule))
+    }
+
+    private static func createMapRemote(_ arguments: Arguments) async throws {
+        var rule = MapRemoteRule()
+        if let input = arguments.value("input") {
+            try MapRemoteJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        if let url = arguments.positional.first { rule.url = url }
+        if let host = arguments.value("to") {
+            let (endpoint, path) = parseRemoteEndpoint(host)
+            rule.destination = endpoint
+            if let path { rule.destination.path = path }
+        }
+        try applyMapRemoteFlags(arguments, to: &rule)
+
+        guard !rule.url.trimmingCharacters(in: .whitespaces).isEmpty else {
+            RulesEnvelope.fail(
+                tool: "map-remote", action: "create", code: "invalid_input",
+                message: "create needs a URL, e.g. `rules map-remote create 'api.example.com/*' --to http://127.0.0.1:3000`"
+            )
+        }
+        guard rule.isActionable else {
+            RulesEnvelope.fail(
+                tool: "map-remote", action: "create", code: "invalid_input",
+                message: "create needs a destination, e.g. --to http://127.0.0.1:3000"
+            )
+        }
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.add, mapRemoteRule: rule, tool: "map-remote")?.mapRemoteRule ?? rule
+        } else {
+            let url = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(url)
+            file.mapRemoteRules.append(rule)
+            try file.write(to: url)
+        }
+        RulesEnvelope.emit(tool: "map-remote", action: "create", data: MapRemoteJSON.object(rule))
+    }
+
+    private static func updateMapRemote(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "map-remote", action: "update", code: "invalid_input", message: "update needs a rule id")
+        }
+        let path = RuleCommand.resolveRulesFile(arguments)
+        let snapshot = try await mapRemoteSnapshot(arguments)
+        guard var rule = snapshot.rules.first(where: { $0.id == id }) else {
+            RulesEnvelope.fail(tool: "map-remote", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+        }
+        if let input = arguments.value("input") {
+            try MapRemoteJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        if let host = arguments.value("to") {
+            let (endpoint, path) = parseRemoteEndpoint(host)
+            rule.destination = endpoint
+            if let path { rule.destination.path = path }
+        }
+        try applyMapRemoteFlags(arguments, to: &rule)
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.update, mapRemoteRule: rule, tool: "map-remote")?.mapRemoteRule ?? rule
+        } else {
+            var file = try RuleCommand.loadRulesFile(path)
+            guard let index = file.mapRemoteRules.firstIndex(where: { $0.id == id }) else {
+                RulesEnvelope.fail(tool: "map-remote", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+            }
+            file.mapRemoteRules[index] = rule
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "map-remote", action: "update", data: MapRemoteJSON.object(rule))
+    }
+
+    private static func deleteMapRemote(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "map-remote", action: "delete", code: "invalid_input", message: "delete needs a rule id")
+        }
+        if RuleCommand.appOwned(for: arguments) {
+            _ = try await RuleCommand.deliver(
+                .remove, target: RuleCommand.Selector(id: id, name: nil, url: nil), tool: "map-remote"
+            )
+        } else {
+            let path = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(path)
+            file.mapRemoteRules.removeAll { $0.id == id }
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "map-remote", action: "delete", data: ["id": id.uuidString])
+    }
+
+    /// With an id, flip one rule; without one, flip the tool's master switch.
+    private static func setMapRemoteEnabled(_ arguments: Arguments, enabled: Bool) async throws {
+        if let id = idArgument(arguments) {
+            if RuleCommand.appOwned(for: arguments) {
+                _ = try await RuleCommand.deliver(
+                    enabled ? .enable : .disable,
+                    target: RuleCommand.Selector(id: id, name: nil, url: nil),
+                    tool: "map-remote"
+                )
+            } else {
+                let path = RuleCommand.resolveRulesFile(arguments)
+                var file = try RuleCommand.loadRulesFile(path)
+                guard let index = file.mapRemoteRules.firstIndex(where: { $0.id == id }) else {
+                    RulesEnvelope.fail(tool: "map-remote", action: enabled ? "enable" : "disable", code: "not_found", message: "no rule with id \(id.uuidString)")
+                }
+                file.mapRemoteRules[index].isEnabled = enabled
+                try file.write(to: path)
+            }
+            RulesEnvelope.emit(tool: "map-remote", action: enabled ? "enable" : "disable", data: ["id": id.uuidString, "enabled": enabled])
+            return
+        }
+        try await setToolSwitch(fileTool: "map-remote", enabled: enabled, arguments: arguments)
+        RulesEnvelope.emit(tool: "map-remote", action: enabled ? "enable" : "disable", data: ["enabled": enabled])
+    }
+
+    private static func applyMapRemoteFlags(_ arguments: Arguments, to rule: inout MapRemoteRule) throws {
+        if let name = arguments.value("name") { rule.name = name }
+        if let method = arguments.value("method") { rule.method = MethodMatch(method) }
+        if let match = arguments.value("match") {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let enabled = try boolValue(arguments, "enabled") { rule.isEnabled = enabled }
+        if let include = try boolValue(arguments, "include-subpaths") { rule.includePath = include }
+        if let scheme = arguments.value("scheme") { rule.destination.scheme = MapRemoteDestination.normalizeScheme(scheme) }
+        if let host = arguments.value("host") { rule.destination.host = host }
+        if let port = arguments.value("port").flatMap(Int.init) {
+            guard (1...65535).contains(port) else {
+                throw CLIError("--port must be between 1 and 65535")
+            }
+            rule.destination.port = port
+        }
+        if let path = arguments.value("path") {
+            let trimmed = path.trimmingCharacters(in: .whitespaces)
+            rule.destination.path = trimmed.isEmpty ? nil : trimmed
+        }
+    }
+
+    /// Parse `http://host:port/path`, `host:port` or a bare scheme.
+    ///
+    /// `--to` is the one-stop form: a full URL names scheme, host, port and path, and a
+    /// bare `host:port` is read as https unless `--scheme` says otherwise.
+    static func parseRemoteEndpoint(_ value: String) -> (MapRemoteDestination, String?) {
+        var text = value.trimmingCharacters(in: .whitespaces)
+        var scheme = "https"
+        if let separator = text.range(of: "://") {
+            scheme = MapRemoteDestination.normalizeScheme(String(text[text.startIndex..<separator.lowerBound]))
+            text = String(text[separator.upperBound...])
+        }
+        var path: String?
+        if let slash = text.firstIndex(of: "/") {
+            path = String(text[slash...])
+            text = String(text[..<slash])
+        }
+        var host = text
+        var port = MapRemoteDestination.defaultPort(forScheme: scheme)
+        if let colon = text.lastIndex(of: ":"), let parsedPort = Int(text[text.index(after: colon)...]) {
+            host = String(text[..<colon])
+            port = parsedPort
+        }
+        return (MapRemoteDestination(scheme: scheme, host: host, port: port), path)
+    }
+
     // MARK: - SSL Proxying
 
     private static func sslProxying(action: String, arguments: Arguments) async throws {
@@ -484,6 +699,7 @@ enum RulesCommand {
             case "map-local": file.isMapLocalEnabled = enabled
             case "block-list": file.isBlockListEnabled = enabled
             case "allow-list": file.isAllowListEnabled = enabled
+            case "map-remote": file.isMapRemoteEnabled = enabled
             default: file.isSSLProxyingEnabled = enabled
             }
             try file.write(to: path)

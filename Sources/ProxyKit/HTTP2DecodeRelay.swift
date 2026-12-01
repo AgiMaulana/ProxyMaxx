@@ -1,5 +1,6 @@
 import Foundation
 import NIOCore
+import NIOHTTP1
 import NIOHTTP2
 import NIOHPACK
 import FlowKit
@@ -36,6 +37,17 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         /// The request matched a Map Local rule; its frames stay on this side of the
         /// middle and the response is written by `serveLocally`.
         var isLocallyServed = false
+        /// A Map Remote rule matched: this stream is answered by its own upstream dial
+        /// to the rule's destination instead of the tunnel's origin. Its frames stay off
+        /// the tunnel's origin leg entirely.
+        var isRemapped = false
+        /// The origin a remapped stream dials, consumed when the dial starts.
+        var remapTarget: ResolvedTarget?
+        /// The request body bytes seen so far, held only on a remapped stream: its own
+        /// dial needs the whole request before it can be replayed upstream.
+        var body = Data()
+        /// The remapped stream's upstream channel, closed when the stream ends.
+        var upstream: Channel?
     }
 
     private let lock = NSLock()
@@ -45,6 +57,10 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// which never saw the stream at all. Client stream IDs only grow, so the set stays
     /// small on any real connection and is cleared when the connection ends.
     private var locallyServedStreamIDs: Set<HTTP2StreamID> = []
+    /// Streams a Map Remote rule redirected to their own upstream. Kept for the same
+    /// reason as `locallyServedStreamIDs`: their frames stay off the tunnel's origin leg
+    /// even after the entry is retired.
+    private var swallowsRemappedStreams: Set<HTTP2StreamID> = []
     /// Set once a server push has been refused; the diagnostic names the first one only,
     /// so a push-happy origin cannot flood the log.
     private var hasRefusedPush = false
@@ -63,6 +79,13 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     private let resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)?
     private let onDiagnostic: ((String) -> Void)?
     private let onEmit: (Flow) -> Void
+    /// Dials the remapped stream's own upstream. Supplied by the engine, because the
+    /// capture has no event-loop group of its own. Nil disables Map Remote on this
+    /// segment: a match then reports itself as unsupported instead of dialling.
+    private let dialUpstream: ((
+        _ target: ResolvedTarget,
+        _ initializer: @escaping (Channel) -> EventLoopFuture<Void>
+    ) -> EventLoopFuture<Channel>)?
     /// Bound once the client leg's pipeline is live; frames written here are encoded
     /// by the leg's `NIOHTTP2Handler`. Guarded by `lock`.
     private var sendToClient: ((HTTP2Frame) -> Void)?
@@ -70,6 +93,9 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// received them. Guarded by `lock`.
     private var sendToOrigin: ((HTTP2Frame) -> Void)?
     private var clientEventLoop: EventLoop?
+    /// The client leg's channel, bound with the writer. A remapped stream writes its
+    /// frames to the client through it and dials its own upstream from its loop.
+    private var clientChannel: Channel?
 
     private let allocator = ByteBufferAllocator()
 
@@ -89,6 +115,10 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         connectionID: Int? = nil,
         isIntercepted: Bool = true,
         resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)? = nil,
+        dialUpstream: ((
+            _ target: ResolvedTarget,
+            _ initializer: @escaping (Channel) -> EventLoopFuture<Void>
+        ) -> EventLoopFuture<Channel>)? = nil,
         onDiagnostic: ((String) -> Void)? = nil,
         onEmit: @escaping (Flow) -> Void
     ) {
@@ -99,6 +129,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         self.connectionID = connectionID
         self.isIntercepted = isIntercepted
         self.resolution = resolution
+        self.dialUpstream = dialUpstream
         self.onDiagnostic = onDiagnostic
         self.onEmit = onEmit
     }
@@ -111,6 +142,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         sendToClient = { frame in channel.writeAndFlush(NIOAny(frame), promise: nil) }
         clientEventLoop = channel.eventLoop
+        clientChannel = channel
     }
 
     /// Bind the origin leg so a refused server push can be answered with an
@@ -130,15 +162,29 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         case .headers(let headers):
             observeClientHeaders(frame.streamID, headers)
         case .data(let data):
-            lock.lock(); defer { lock.unlock() }
+            let bytes = Self.bodyBytes(data.data)
+            lock.lock()
             withOpenStream(frame.streamID) { stream in
-                stream.recorder.appendRequestBody(Self.bodyBytes(data.data))
+                stream.recorder.appendRequestBody(bytes)
+                // A remapped stream's own dial replays the whole request, so its body is
+                // kept here — the END_STREAM frame's bytes included, since a POST body
+                // often arrives in one DATA frame that closes the request. Every other
+                // stream needs no copy: the tunnel's origin leg carries its bytes.
+                if stream.isRemapped {
+                    stream.body.append(bytes)
+                }
+            }
+            let fire = data.endStream && streams[frame.streamID]?.isRemapped == true
+            lock.unlock()
+            if fire {
+                startRemappedUpstream(frame.streamID)
             }
         case .rstStream:
             lock.lock(); defer { lock.unlock() }
             withOpenStream(frame.streamID) { stream in
                 stream.recorder.fail("h2 stream reset by client")
                 stream.isComplete = true
+                stream.upstream?.close(promise: nil)
             }
             evictIfComplete(frame.streamID)
         case .goAway(let goAway):
@@ -193,8 +239,12 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         for (_, stream) in streams where !stream.isComplete {
             stream.recorder.fail(reason)
         }
+        for (_, stream) in streams {
+            stream.upstream?.close(promise: nil)
+        }
         streams.removeAll()
         locallyServedStreamIDs.removeAll()
+        swallowsRemappedStreams.removeAll()
     }
 
     // MARK: - Stream bookkeeping
@@ -206,6 +256,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         for (streamID, stream) in streams where streamID > lastStreamID {
             stream.recorder.fail(reason)
+            stream.upstream?.close(promise: nil)
             streams.removeValue(forKey: streamID)
         }
     }
@@ -213,13 +264,17 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// A completed stream leaves the dictionary: what it captured was emitted already,
     /// and a connection that lives for hours (a browser session, a gRPC channel)
     /// otherwise accumulates one recorder per request it ever carried (#84). Locally
-    /// served streams leave their ID behind instead, so a late client reset for a
-    /// stream the origin never saw is swallowed rather than relayed into a protocol
-    /// error there.
+    /// served and remapped streams leave their ID behind instead, so a late client reset
+    /// for a stream the origin never saw is swallowed rather than relayed into a
+    /// protocol error there.
     private func evictIfComplete(_ streamID: HTTP2StreamID) {
         guard let stream = streams[streamID], stream.isComplete else { return }
         if stream.isLocallyServed {
             locallyServedStreamIDs.insert(streamID)
+        }
+        if stream.isRemapped {
+            swallowsRemappedStreams.insert(streamID)
+            stream.upstream?.close(promise: nil)
         }
         streams.removeValue(forKey: streamID)
     }
@@ -288,8 +343,27 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                     } else {
                         onDiagnostic?("Block rule \"\(resolution.ruleName)\" skipped: no client writer yet")
                     }
+                case .remapped(let resolution):
+                    // A remap cannot ride the tunnel's own upstream, which was dialled
+                    // before this request existed. The stream gets its own dial to the
+                    // rule's destination; its frames are kept off the origin leg.
+                    if dialUpstream != nil, sendToClient != nil, clientEventLoop != nil {
+                        recorder.markRemapped(resolution)
+                        // The dial target keeps the client's path unless the rule
+                        // replaced it, and rides the same TLS state as the tunnel.
+                        stream.isRemapped = true
+                        stream.remapTarget = ResolvedTarget(
+                            scheme: resolution.targetScheme,
+                            host: resolution.targetHost,
+                            port: resolution.targetPort,
+                            path: resolution.targetPath,
+                            isIntercepted: isIntercepted
+                        )
+                    } else {
+                        onDiagnostic?("Map Remote rule \"\(resolution.ruleName)\" unsupported on this segment")
+                    }
                 case .unusable(let ruleName, let reason):
-                    onDiagnostic?("Map Local rule \"\(ruleName)\" skipped: \(reason)")
+                    onDiagnostic?("rule \"\(ruleName)\" skipped: \(reason)")
                 }
             }
             streams[streamID] = stream
@@ -299,16 +373,26 @@ final class HTTP2StreamCapture: @unchecked Sendable {
             stream.sawRequestHeaders = true
             streams[streamID] = stream
         }
+
+        // A request that carries its whole body in HEADERS (the common GET) has nothing
+        // to wait for; a remapped stream dials now that its headers are known. A request
+        // with DATA waits for END_STREAM, which `observeClientFrame` fires.
+        if headers.endStream, streams[streamID]?.isRemapped == true {
+            startRemappedUpstreamLocked(streamID)
+        }
     }
 
     /// Whether a client-leg frame crosses to the origin. The frames of a locally
     /// served stream stay on this side — the request must never reach the origin — both
     /// while the stream is live and after it completed, when the entry itself is gone.
+    /// A remapped stream is the same case for the same reason: its own dial owns the
+    /// exchange, so the tunnel's origin must never see it.
     func shouldRelayClientFrame(_ frame: HTTP2Frame) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if locallyServedStreamIDs.contains(frame.streamID) { return false }
+        if swallowsRemappedStreams.contains(frame.streamID) { return false }
         guard let stream = streams[frame.streamID] else { return true }
-        return !stream.isLocallyServed
+        return !stream.isLocallyServed && !stream.isRemapped
     }
 
     /// Whether an origin-leg frame crosses to the client. Server-initiated streams
@@ -458,6 +542,135 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         lock.lock()
         evictIfComplete(streamID)
         lock.unlock()
+    }
+
+    // MARK: - Map Remote (decoded tunnel)
+
+    /// Dial a remapped stream's own upstream, called with the capture lock held.
+    ///
+    /// The dial is dispatched off the lock because `connectUpstream` hands back a future
+    /// whose completion would otherwise be able to re-enter this object.
+    private func startRemappedUpstreamLocked(_ streamID: HTTP2StreamID) {
+        let loop = clientEventLoop
+        loop?.execute { [weak self] in self?.startRemappedUpstream(streamID) }
+    }
+
+    /// Dial a remapped stream's own upstream and replay its whole request.
+    ///
+    /// Runs on the client leg's event loop. The exchange is an ordinary HTTP/1.1 request
+    /// to the rule's destination, mapped back onto the h2 stream by `UpstreamH1ToH2Relay`
+    /// — the same bridge the h2 client leg uses — so a remapped stream is wire-indistinct
+    /// from one the client leg dialled itself.
+    private func startRemappedUpstream(_ streamID: HTTP2StreamID) {
+        lock.lock()
+        guard var stream = streams[streamID], !stream.isComplete,
+              let target = stream.remapTarget, let dial = dialUpstream
+        else {
+            lock.unlock()
+            return
+        }
+        // Drop the target so a re-entrant frame cannot start a second dial for this
+        // stream; the flag that keeps its frames off the origin leg is the upstream
+        // handle itself, published below.
+        stream.remapTarget = nil
+        let body = stream.body
+        stream.body = Data()
+        let recorder = stream.recorder
+        let request = recorder.current.request
+        let clientChannel = self.clientChannel
+        streams[streamID] = stream
+        lock.unlock()
+
+        guard let clientChannel else { return }
+
+        var head = HTTPRequestHead(
+            version: .http1_1,
+            method: HTTPMethod(rawValue: request.method),
+            uri: target.path
+        )
+        var headers = request.headers
+        headers.remove(name: "Proxy-Connection")
+        headers["Host"] = target.hostHeader
+        head.headers = headers.nio
+
+        dial(target) { upstreamChannel in
+            upstreamChannel.pipeline.addHandler(
+                HTTPRequestEncoder(), name: ProxyEngine.HandlerName.upstreamEncoder
+            )
+            .flatMap {
+                upstreamChannel.pipeline.addHandler(
+                    ByteToMessageHandler(HTTPResponseDecoder(leftOverBytesStrategy: .dropBytes)),
+                    name: ProxyEngine.HandlerName.upstreamDecoder
+                )
+            }
+            .flatMap {
+                upstreamChannel.pipeline.addHandler(
+                    UpstreamH1ToH2Relay(
+                        clientChannel: clientChannel,
+                        streamID: streamID,
+                        recorder: recorder,
+                        engine: nil,
+                        host: target.host,
+                        onEnded: { [weak self] in
+                            clientChannel.eventLoop.execute { self?.retireRemapped(streamID) }
+                        }
+                    ),
+                    name: ProxyEngine.HandlerName.upstream
+                )
+            }
+        }.flatMap { upstreamChannel -> EventLoopFuture<Void> in
+            clientChannel.eventLoop.submit {
+                guard var stream = self.streams[streamID], !stream.isComplete else { return false }
+                stream.upstream = upstreamChannel
+                self.swallowsRemappedStreams.insert(streamID)
+                self.streams[streamID] = stream
+                return true
+            }.flatMap { alive -> EventLoopFuture<Void> in
+                guard alive else {
+                    upstreamChannel.close(promise: nil)
+                    return clientChannel.eventLoop.makeSucceededVoidFuture()
+                }
+                upstreamChannel.write(NIOAny(HTTPClientRequestPart.head(head)), promise: nil)
+                if !body.isEmpty {
+                    var buffer = upstreamChannel.allocator.buffer(capacity: body.count)
+                    buffer.writeBytes(body)
+                    upstreamChannel.write(NIOAny(HTTPClientRequestPart.body(.byteBuffer(buffer))), promise: nil)
+                }
+                return upstreamChannel.writeAndFlush(NIOAny(HTTPClientRequestPart.end(nil)))
+            }
+        }.whenFailure { [weak self] error in
+            self?.onDiagnostic?("Map Remote dial failed [\(target.host):\(target.port)]: \(error)")
+            recorder.fail("\(error)")
+            self?.resetRemappedStream(streamID, reason: "remap upstream failed: \(error)")
+        }
+    }
+
+    /// Retire a remapped stream once its relay has finished, closing its upstream.
+    private func retireRemapped(_ streamID: HTTP2StreamID) {
+        lock.lock()
+        let stream = streams.removeValue(forKey: streamID)
+        // Keep the ID behind so a late reset the client sends stays on this side: the
+        // tunnel's origin never saw the stream, and forwarding the reset there would be
+        // a protocol error.
+        swallowsRemappedStreams.insert(streamID)
+        lock.unlock()
+        stream?.upstream?.close(promise: nil)
+    }
+
+    /// Reset a remapped stream on the client leg, then retire it.
+    private func resetRemappedStream(_ streamID: HTTP2StreamID, reason: String) {
+        guard let loop = clientEventLoop else { return }
+        loop.execute { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stream = self.streams.removeValue(forKey: streamID)
+            self.swallowsRemappedStreams.insert(streamID)
+            let send = self.sendToClient
+            self.lock.unlock()
+            stream?.upstream?.close(promise: nil)
+            send?(HTTP2Frame(streamID: streamID, payload: .rstStream(.internalError)))
+            self.onDiagnostic?("Map Remote stream \(streamID) reset: \(reason)")
+        }
     }
 
     // MARK: - Message mapping

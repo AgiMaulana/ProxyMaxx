@@ -42,6 +42,15 @@ final class OriginServer {
         return received
     }
 
+    private let headersLock = NSLock()
+    private var hosts: [String] = []
+
+    /// The `Host` header of every request the origin received, in arrival order.
+    var receivedHosts: [String] {
+        headersLock.lock(); defer { headersLock.unlock() }
+        return hosts
+    }
+
     /// Bind on an ephemeral loopback port and return it.
     func start() throws -> Int {
         let body = self.body
@@ -53,6 +62,12 @@ final class OriginServer {
             self.received.append(line)
             self.receivedLock.unlock()
         }
+        let onHost: (String?) -> Void = { [weak self] host in
+            guard let self, let host else { return }
+            self.headersLock.lock()
+            self.hosts.append(host)
+            self.headersLock.unlock()
+        }
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
@@ -63,7 +78,7 @@ final class OriginServer {
                 return future
                     .flatMap { channel.pipeline.addHandler(HTTPResponseEncoder()) }
                     .flatMap { channel.pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder())) }
-                    .flatMap { channel.pipeline.addHandler(OriginHandler(body: body, contentType: contentType, onRequest: onRequest), name: "origin-handler") }
+                    .flatMap { channel.pipeline.addHandler(OriginHandler(body: body, contentType: contentType, onRequest: onRequest, onHost: onHost), name: "origin-handler") }
             }
         let channel = try bootstrap.bind(host: "127.0.0.1", port: 0).wait()
         self.channel = channel
@@ -84,13 +99,15 @@ private final class OriginHandler: ChannelInboundHandler {
     private let body: String
     private let contentType: String
     private let onRequest: (String) -> Void
+    private let onHost: (String?) -> Void
     private var requestMethod: String?
     private var requestURI: String?
 
-    init(body: String, contentType: String, onRequest: @escaping (String) -> Void) {
+    init(body: String, contentType: String, onRequest: @escaping (String) -> Void, onHost: @escaping (String?) -> Void) {
         self.body = body
         self.contentType = contentType
         self.onRequest = onRequest
+        self.onHost = onHost
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -98,6 +115,7 @@ private final class OriginHandler: ChannelInboundHandler {
         case .head(let head):
             requestMethod = head.method.rawValue
             requestURI = head.uri
+            onHost(head.headers.first(name: "Host"))
             return
         case .end:
             if let method = requestMethod, let uri = requestURI {

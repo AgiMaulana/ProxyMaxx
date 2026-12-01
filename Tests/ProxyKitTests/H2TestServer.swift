@@ -43,6 +43,16 @@ final class H2TestServer {
     private let body: String
     private let contentType: String
     private let mode: ResponseMode
+    /// `METHOD path` of every request this origin actually received, so a fixture can
+    /// tell "answered here" from "the proxy routed it elsewhere".
+    private let receivedLock = NSLock()
+    private var received: [String] = []
+
+    /// The requests the origin received so far, in arrival order.
+    var receivedRequests: [String] {
+        receivedLock.lock(); defer { receivedLock.unlock() }
+        return received
+    }
 
     init(
         alpn: ALPNConfiguration,
@@ -79,6 +89,12 @@ final class H2TestServer {
         let body = self.body
         let contentType = self.contentType
         let mode = self.mode
+        let onRequest: (String) -> Void = { [weak self] line in
+            guard let self else { return }
+            self.receivedLock.lock()
+            self.received.append(line)
+            self.receivedLock.unlock()
+        }
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
@@ -89,7 +105,7 @@ final class H2TestServer {
                     // use) — without this, uploads past the default 65535-byte window
                     // stall forever.
                     .flatMap { channel.pipeline.addHandler(HTTP2WindowReplenisher(), name: "h2-windows") }
-                    .flatMap { channel.pipeline.addHandler(H2OriginHandler(body: body, contentType: contentType, mode: mode), name: "h2-origin") }
+                    .flatMap { channel.pipeline.addHandler(H2OriginHandler(body: body, contentType: contentType, mode: mode, onRequest: onRequest), name: "h2-origin") }
             }
         let channel = try bootstrap.bind(host: "127.0.0.1", port: 0).wait()
         self.channel = channel
@@ -114,6 +130,9 @@ private final class H2OriginHandler: ChannelInboundHandler {
     private let body: String
     private let contentType: String
     private let mode: H2TestServer.ResponseMode
+    /// Reports `METHOD path` for each request stream, so a fixture can assert what the
+    /// origin was asked for.
+    private let onRequest: (String) -> Void
     /// Streams whose request headers have been seen; gRPC responses may arrive split
     /// across a DATA frame and the trailers, so completion is tracked per stream.
     private var awaitingBody: Set<HTTP2StreamID> = []
@@ -121,25 +140,38 @@ private final class H2OriginHandler: ChannelInboundHandler {
     private var firstRespondedStreamID: HTTP2StreamID?
     /// Set once the push mode has pushed, so one connection pushes exactly once.
     private var hasPushed = false
+    /// The `:method`/`:path` of each stream, reported once its request completes.
+    private var pending: [HTTP2StreamID: String] = [:]
 
-    init(body: String, contentType: String, mode: H2TestServer.ResponseMode) {
+    init(body: String, contentType: String, mode: H2TestServer.ResponseMode, onRequest: @escaping (String) -> Void) {
         self.body = body
         self.contentType = contentType
         self.mode = mode
+        self.onRequest = onRequest
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let frame = unwrapInboundIn(data)
         switch frame.payload {
         case .headers(let payload):
+            if let method = payload.headers[":method"].first, let path = payload.headers[":path"].first {
+                pending[frame.streamID] = "\(method) \(path)"
+            }
             guard payload.endStream else { return }
+            report(frame.streamID)
             respond(context: context, streamID: frame.streamID)
         case .data(let payload):
             guard payload.endStream else { return }
+            report(frame.streamID)
             respond(context: context, streamID: frame.streamID)
         default:
             break
         }
+    }
+
+    /// Report the stream's request line once, when its request has fully arrived.
+    private func report(_ streamID: HTTP2StreamID) {
+        if let line = pending.removeValue(forKey: streamID) { onRequest(line) }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {

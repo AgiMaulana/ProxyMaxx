@@ -38,6 +38,12 @@ public struct Flow: Identifiable, Codable, Sendable {
     /// everything the proxy forwarded or served. Optional so session logs written before
     /// the Allow/Block lists existed still decode.
     public var blockedBy: String?
+    /// Set when a Map Remote rule sent the request to another origin, naming the rule.
+    /// Optional so session logs written before Map Remote existed still decode.
+    public var remappedBy: String?
+    /// The origin a Map Remote rule sent the request to, for the inspector. Nil unless
+    /// `remappedBy` is set.
+    public var remappedTo: String?
     /// Frames exchanged after a `101 Switching Protocols` response. Nil on everything
     /// that is not a WebSocket flow; optional so session logs written before frame
     /// capture existed still decode.
@@ -69,6 +75,8 @@ public struct Flow: Identifiable, Codable, Sendable {
         error: String? = nil,
         localMapSource: String? = nil,
         blockedBy: String? = nil,
+        remappedBy: String? = nil,
+        remappedTo: String? = nil,
         webSocketMessages: [WebSocketMessage]? = nil,
         isPinned: Bool = false,
         colorTag: Int? = nil,
@@ -90,6 +98,8 @@ public struct Flow: Identifiable, Codable, Sendable {
         self.error = error
         self.localMapSource = localMapSource
         self.blockedBy = blockedBy
+        self.remappedBy = remappedBy
+        self.remappedTo = remappedTo
         self.webSocketMessages = webSocketMessages
         self.isPinned = isPinned
         self.colorTag = colorTag
@@ -125,6 +135,9 @@ public struct Flow: Identifiable, Codable, Sendable {
 
     /// True when a Block rule refused this request rather than the server answering it.
     public var isBlocked: Bool { blockedBy != nil }
+
+    /// True when a Map Remote rule sent this request to another origin.
+    public var isRemapped: Bool { remappedBy != nil }
 
     /// Approximate in-memory payload bytes for this flow (request body, response body, and WebSocket frames).
     public var payloadBytes: Int {

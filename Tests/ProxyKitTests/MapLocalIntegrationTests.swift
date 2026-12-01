@@ -352,4 +352,14 @@ final class MapLocalCollector: @unchecked Sendable {
         }
         return nil
     }
+
+    /// The first flow, current or completed, that `predicate` accepts.
+    func waitFor(timeout: TimeInterval, _ predicate: (Flow) -> Bool) -> Flow? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let flow = all.first(where: predicate) { return flow }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return nil
+    }
 }

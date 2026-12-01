@@ -110,6 +110,23 @@ public final class ProxyEngine: @unchecked Sendable {
         }
     }
 
+    private let mapRemoteLock = NSLock()
+    private var _mapRemoteRules: [MapRemoteRule] = []
+
+    /// The Map Remote rules to apply, in evaluation order. An empty list disables the tool.
+    /// Safe to mutate from any thread.
+    public var mapRemoteRules: [MapRemoteRule] {
+        get {
+            mapRemoteLock.lock(); defer { mapRemoteLock.unlock() }
+            return _mapRemoteRules
+        }
+        set {
+            mapRemoteLock.lock()
+            _mapRemoteRules = newValue
+            mapRemoteLock.unlock()
+        }
+    }
+
     /// One rule's answer for a request that must not be forwarded as-is.
     ///
     /// `MapLocalOutcome` stays as it is — it is public and well tested — so this wraps it
@@ -117,6 +134,8 @@ public final class ProxyEngine: @unchecked Sendable {
     enum ProxyVerdict: Sendable {
         /// A Map Local rule matched and its content was read.
         case served(MapLocalResolution)
+        /// A Map Remote rule matched; the request is dialled against another origin.
+        case remapped(MapRemoteResolution)
         /// A Block rule matched and the request is refused.
         case blocked(BlockResolution)
         /// A rule matched but could not be applied; the request is forwarded and the
@@ -129,13 +148,21 @@ public final class ProxyEngine: @unchecked Sendable {
     /// Only decrypted requests reach this: a host excluded from SSL Proxying is relayed
     /// opaquely, so its requests are never visible to rewrite.
     ///
-    /// Order is Map Local, then Allow, then Block, then forward. Map Local answers first so
-    /// a mocked endpoint keeps winning; Allow short-circuits Block so an exemption can carve
-    /// a hole in a broad block.
+    /// Order is Map Local, then Map Remote, then Allow, then Block, then forward. Map Local
+    /// answers first so a mocked endpoint keeps winning; Map Remote comes next so a remap
+    /// reaches a local stub instead of being refused by a block written against its
+    /// original URL; Allow short-circuits Block so an exemption can carve a hole in a
+    /// broad block.
     func resolution(for request: HTTPRequest) -> ProxyVerdict? {
         if let outcome = MapLocalResponder.resolve(request: request, rules: mapLocalRules) {
             switch outcome {
             case .served(let resolution): return .served(resolution)
+            case .unusable(let ruleName, let reason): return .unusable(ruleName: ruleName, reason: reason)
+            }
+        }
+        if let outcome = MapRemoteResponder.resolve(request: request, rules: mapRemoteRules) {
+            switch outcome {
+            case .remapped(let resolution): return .remapped(resolution)
             case .unusable(let ruleName, let reason): return .unusable(ruleName: ruleName, reason: reason)
             }
         }
@@ -515,6 +542,29 @@ public final class ProxyEngine: @unchecked Sendable {
         return bootstrap.connect(host: host, port: port)
     }
 
+    /// The dial the decoded-tunnel capture uses to give one remapped stream its own
+    /// upstream. Captures the engine weakly: a tunnel that outlives its engine must not
+    /// keep it alive, and a dial after shutdown simply fails.
+    static func remapDialer(engine: ProxyEngine) -> (
+        _ target: ResolvedTarget,
+        _ initializer: @escaping (Channel) -> EventLoopFuture<Void>
+    ) -> EventLoopFuture<Channel> {
+        { [weak engine] target, initializer in
+            guard let engine else {
+                return MultiThreadedEventLoopGroup.singleton.any().makeFailedFuture(
+                    ProxyKitError.upstreamConnect("the proxy engine is gone")
+                )
+            }
+            return engine.connectUpstream(
+                host: target.host,
+                port: target.port,
+                useTLS: target.isTLS,
+                serverHostname: target.host,
+                initializer: initializer
+            )
+        }
+    }
+
     // MARK: - Tunnel setup
 
     /// Hand a client channel over to an intercepted tunnel.
@@ -797,6 +847,7 @@ public final class ProxyEngine: @unchecked Sendable {
                 guard let self else { return nil }
                 return self.resolution(for: request)
             },
+            dialUpstream: Self.remapDialer(engine: self),
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
             onEmit: { [weak self] flow in self?.emitFlow(flow) }
         )
@@ -1259,6 +1310,7 @@ public final class ProxyEngine: @unchecked Sendable {
                 guard let self else { return nil }
                 return self.resolution(for: request)
             },
+            dialUpstream: Self.remapDialer(engine: self),
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
             onEmit: { [weak self] flow in self?.emitFlow(flow) }
         )

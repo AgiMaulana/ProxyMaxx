@@ -323,34 +323,46 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         // A rule answers before we ever dial upstream. A rule whose content cannot be read
         // is reported and then ignored, so the request falls through to the remote server,
         // which is the behaviour ProxyMaxx documents for a missing directory.
+        //
+        // A Map Remote match does not answer the request: it swaps the origin the dial
+        // below reaches, so the same exchange is made against another host.
+        var dialTarget = resolved
         if let verdict = engine.resolution(for: request) {
             switch verdict {
             case .served(let resolution):
                 serveLocal(resolution, on: channel, keepAlive: head.isKeepAlive, suppressBody: head.method == .HEAD, recorder: recorder)
                 return
+            case .remapped(let resolution):
+                recorder.markRemapped(resolution)
+                dialTarget = Self.remappedTarget(resolution, fallback: resolved)
             case .blocked(let resolution):
                 writeBlockedResponse(resolution, on: channel, keepAlive: head.isKeepAlive, suppressBody: head.method == .HEAD, recorder: recorder)
                 return
             case .unusable(let ruleName, let reason):
-                engine.emit(.diagnostic("Map Local rule \"\(ruleName)\" skipped: \(reason)"))
+                engine.emit(.diagnostic("rule \"\(ruleName)\" skipped: \(reason)"))
             }
         }
 
-        var upstreamHead = HTTPRequestHead(version: head.version, method: head.method, uri: resolved.path)
-        upstreamHead.headers = headers.nio
+        // The upstream request carries the remapped origin, while the captured request
+        // still describes what the client asked for: the inspector shows the URL the app
+        // called, and the remap is named beside it.
+        var upstreamHead = HTTPRequestHead(version: head.version, method: head.method, uri: dialTarget.path)
+        var upstreamHeaders = headers
+        upstreamHeaders["Host"] = dialTarget.hostHeader
+        upstreamHead.headers = upstreamHeaders.nio
 
         engine.connectUpstream(
-            host: resolved.host,
-            port: resolved.port,
-            useTLS: resolved.isTLS,
-            serverHostname: resolved.host
+            host: dialTarget.host,
+            port: dialTarget.port,
+            useTLS: dialTarget.isTLS,
+            serverHostname: dialTarget.host
         ) { upstreamChannel in
             let upstream = UpstreamHandler(
                 clientChannel: channel,
                 recorder: recorder,
                 engine: engine,
                 clientKeepAlive: head.isKeepAlive,
-                host: resolved.host
+                host: dialTarget.host
             )
             return upstreamChannel.pipeline.addHandler(HTTPRequestEncoder(), name: ProxyEngine.HandlerName.upstreamEncoder)
                 // `.forwardBytes` is what makes a WebSocket work: after a `101` the
@@ -372,10 +384,24 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             upstreamChannel.write(NIOAny(HTTPClientRequestPart.body(.byteBuffer(buffer))), promise: nil)
             return upstreamChannel.writeAndFlush(NIOAny(HTTPClientRequestPart.end(nil)))
         }.whenFailure { error in
-            engine.emit(.diagnostic("upstream connect failed [\(resolved.host):\(resolved.port)]: \(error)"))
+            engine.emit(.diagnostic("upstream connect failed [\(dialTarget.host):\(dialTarget.port)]: \(error)"))
             recorder.fail("\(error)")
             self.respond(on: channel, status: .badGateway, message: "Upstream error: \(error)")
         }
+    }
+
+    /// The dial target a Map Remote resolution names, in the engine's own target shape.
+    ///
+    /// The captured request stays as the client sent it; only the dial and the upstream
+    /// `Host`/path follow the rule.
+    static func remappedTarget(_ resolution: MapRemoteResolution, fallback: ResolvedTarget) -> ResolvedTarget {
+        ResolvedTarget(
+            scheme: resolution.targetScheme,
+            host: resolution.targetHost,
+            port: resolution.targetPort,
+            path: resolution.targetPath,
+            isIntercepted: fallback.isIntercepted
+        )
     }
 
     // MARK: - Map Local
