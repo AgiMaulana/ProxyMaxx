@@ -283,6 +283,12 @@ struct FlowDetailView: View {
                 if let rule = flow.blockedBy {
                     keyValueTable([("inspector.blockedBy", rule)])
                 }
+                if let rule = flow.remappedBy {
+                    keyValueTable([("inspector.remappedBy", rule)])
+                }
+                if let target = flow.remappedTo {
+                    keyValueTable([("inspector.remappedTo", target)])
+                }
                 headersSection("inspector.responseHeaders", response.headers)
                 bodySection(
                     "inspector.responseBody",

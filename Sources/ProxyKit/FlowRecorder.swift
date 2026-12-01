@@ -2,6 +2,7 @@ import Foundation
 import NIOCore
 import NIOHTTP1
 import FlowKit
+import RuleKit
 
 /// Accumulates a single `Flow` as its request and response stream through the proxy,
 /// emitting throttled snapshots to the engine so the UI can update live.
@@ -78,6 +79,16 @@ final class FlowRecorder: @unchecked Sendable {
 
     func markIntercepted() {
         mutate { $0.isIntercepted = true }
+    }
+
+    /// Record that a Map Remote rule redirected this request, naming the rule and the
+    /// origin it was dialled against. Called before the upstream connect, so a flow that
+    /// later fails still says where it was sent.
+    func markRemapped(_ resolution: MapRemoteResolution) {
+        mutate { flow in
+            flow.remappedBy = resolution.ruleName
+            flow.remappedTo = resolution.sourceDescription
+        }
     }
 
     static func isStreamingResponse(headers: FlowKit.HTTPHeaders) -> Bool {

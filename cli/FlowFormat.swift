@@ -23,6 +23,11 @@ enum FlowFormat {
         /// True when a Block rule refused the request, naming it in `blockedBy`.
         var blocked: Bool
         var blockedBy: String?
+        /// True when a Map Remote rule sent the request elsewhere, naming it in
+        /// `remappedBy` and the origin in `remappedTo`.
+        var remapped: Bool
+        var remappedBy: String?
+        var remappedTo: String?
         var durationMs: Double?
         var requestBytes: Int
         var responseBytes: Int
@@ -77,6 +82,9 @@ enum FlowFormat {
             localMapSource: flow.localMapSource,
             blocked: flow.isBlocked,
             blockedBy: flow.blockedBy,
+            remapped: flow.isRemapped,
+            remappedBy: flow.remappedBy,
+            remappedTo: flow.remappedTo,
             durationMs: flow.timing.total.map { ($0 * 1000).rounded() },
             requestBytes: flow.requestBytes,
             responseBytes: flow.responseBytes,

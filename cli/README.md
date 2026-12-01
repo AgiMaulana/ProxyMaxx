@@ -192,6 +192,7 @@ The JSON surface, for a parser that already speaks the envelope:
 ```sh
 proxymaxx-cli rules map-local    list | get <id> | create <url> | update <id> | delete <id>
                                  | enable [<id>] | disable [<id>]
+proxymaxx-cli rules map-remote   <the same actions>
 proxymaxx-cli rules block-list   <the same actions>
 proxymaxx-cli rules allow-list   <the same actions>
 proxymaxx-cli rules ssl-proxying list
@@ -276,6 +277,32 @@ proxymaxx-cli rules map-local create 'api.example.com/v1/*' --path /tmp/stub.jso
 ```
 
 `--input` reads the rule from stdin or a file when a shell hand-typed command is awkward.
+
+### Map Remote
+
+`rules map-remote` sends a matched request to another origin instead of the address its URL
+names — point a production API at a local build without touching the client. It takes the
+same verbs as `rules map-local` and writes the same `rules.json`.
+
+```sh
+# Send one endpoint to a local build, keeping the request's own path.
+proxymaxx-cli rules map-remote create 'api.example.com/v1/*' --to http://127.0.0.1:3000 --name local-build
+
+# A destination given field by field, with the path replaced outright.
+proxymaxx-cli rules map-remote create '*/users/*' --scheme https --host staging.example.com --port 443 --path /stub --match wildcard
+
+proxymaxx-cli rules map-remote list [--enabled true|false]
+proxymaxx-cli rules map-remote update <id> --to http://127.0.0.1:8080
+proxymaxx-cli rules map-remote delete <id>
+proxymaxx-cli rules map-remote disable          # the whole tool
+```
+
+Fields: `--name --method --match contains|wildcard|regex|exact --include-subpaths --enabled`,
+plus `--to URL` for a one-stop destination or `--scheme --host --port --path` field by
+field, `--preserve-host` to keep the client's `Host`, and `--input PATH|-` as for Map
+Local. A `--to` URL may carry a path. `--path` replaces the request's path; leave it unset
+to keep the path and query the client asked for. The flow a remap produces carries
+`remapped: true`, `remappedBy` and `remappedTo`.
 
 ### Allow and Block lists
 
@@ -417,7 +444,7 @@ These names are recognised but not implemented, so an agent that discovers them 
 mistake a missing feature for a crash. Each answers with an `unsupported` envelope and exits
 `1`:
 
-`map-remote`, `scripting`, `reverse-proxy`, `network-condition`, `no-caching`,
+`scripting`, `reverse-proxy`, `network-condition`, `no-caching`,
 `dns-spoofing`, `breakpoint`, `mcp`, `activate`, `unlink`, `custom-cert`, `export-log`.
 
 Bare `block-list` and `allow-list` are also recognised but answer with a pointer instead:
