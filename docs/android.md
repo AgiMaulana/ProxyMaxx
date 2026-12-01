@@ -105,16 +105,27 @@ proxy steps still work and you install the tunnel yourself.
 
 ## Running it from the command line
 
-For scripted or headless use, the same paths are reachable as flags:
+For scripted or headless use, drive the installer through `proxymaxx-cli`. It runs the same
+bundled script with the same arguments as the guide, so a device prepared here looks identical
+to one prepared in the window:
 
 ```sh
-.build/debug/ProxyMaxxApp --autostart --port 9090 --android-install --android-serial emulator-5554
-.build/debug/ProxyMaxxApp --autostart --android-install --android-no-magisk
-.build/debug/ProxyMaxxApp --autostart --android-revert
+# The tunnel reaches the proxy over SOCKS5, so give the engine a SOCKS listener first.
+proxymaxx-cli serve --detach --socks-port 8989
+
+# Prepare an emulator (first one, or the serial you name).
+proxymaxx-cli android prepare --serial emulator-5554 --mode auto
+proxymaxx-cli android prepare --no-magisk
+
+# Undo: clear the proxy, remove the certificate and tunnel, restore a Magisk AVD.
+proxymaxx-cli android revert --serial emulator-5554
 ```
 
-Output goes to stderr with an `[cli]` prefix, and the full installer log is written to
-`~/Library/Application Support/ProxyMaxx/android/run.log`.
+Run it from the app bundle (`/Applications/ProxyMaxx.app/Contents/Resources/proxymaxx-cli`) or
+bare `proxymaxx-cli` once it is on `PATH` (`proxymaxx-cli export`). `--mode manual` prints the
+exact installer command and touches nothing, and `android devices` lists what `prepare` can
+target. Output goes to stderr with a `[proxymaxx-cli]` prefix, and the full installer log is
+written to `~/Library/Application Support/ProxyMaxx/android/run.log`.
 
 ## Using UI automation tools with the tunnel up
 
