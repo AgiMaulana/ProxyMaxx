@@ -21,9 +21,16 @@ final class ComposeModel: ObservableObject {
     /// The engine's flow id when the request went through the proxy and was captured.
     @Published private(set) var capturedFlowID: UUID?
     @Published private(set) var validationMessage: String?
+    /// True when the draft is a WebSocket request; the body card becomes a frame editor.
+    @Published private(set) var isWebSocket = false
+    @Published private(set) var webSocketState: String = "idle"
+    @Published private(set) var webSocketMessages: [WebSocketMessage] = []
+    @Published var webSocketDraft: String = ""
 
     private unowned let model: AppModel
     private var sendTask: Task<Void, Never>?
+    private var webSocket = ComposeWebSocketSession()
+    private var webSocketPollTask: Task<Void, Never>?
     /// When the last send left, used to pick the matching capture out of the table.
     private var sendStartedAt: Date?
 
@@ -62,8 +69,102 @@ final class ComposeModel: ObservableObject {
             self.isSending = false
             self.resultFlow = flow
             self.capturedFlowID = nil
+            self.recordHistory(for: flow, request: request, startedAt: startedAt)
             if configuration.route == .viaProxy, flow.error == nil {
                 await self.adoptCapturedFlow(for: request, sentAt: startedAt)
+            }
+        }
+    }
+
+    /// Every finished exchange goes into the log, whether it succeeded or not.
+    private func recordHistory(for flow: Flow, request: HTTPRequest, startedAt: Date) {
+        model.composeStore.record(
+            ComposeHistoryEntry(
+                sentAt: startedAt,
+                request: draft,
+                statusCode: flow.statusCode,
+                error: flow.error,
+                duration: flow.timing.total
+            )
+        )
+    }
+
+    // MARK: - Templates
+
+    func apply(_ template: ComposeTemplate) {
+        draft = template.request
+        resultFlow = nil
+        capturedFlowID = nil
+        validationMessage = nil
+        refreshWebSocketFlag()
+    }
+
+    // MARK: - WebSocket
+
+    /// Recompute whether the draft is a WebSocket exchange. Called on every URL edit.
+    func refreshWebSocketFlag() {
+        let scheme = URLComponents(string: normalizedWebSocketURL)?.scheme?.lowercased()
+        isWebSocket = scheme == "ws" || scheme == "wss"
+    }
+
+    private var normalizedWebSocketURL: String {
+        var text = draft.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty, !text.contains("://") { text = "wss://" + text }
+        return text
+    }
+
+    /// Open the socket named by the draft. Returns false for a URL that is not `ws`/`wss`.
+    @discardableResult
+    func connectWebSocket() -> Bool {
+        let configuration = RequestSenderConfiguration(
+            route: route,
+            proxyPort: model.activeProxyPort,
+            timeout: timeout,
+            followRedirects: followRedirects
+        )
+        let url = normalizedWebSocketURL
+        webSocketMessages = []
+        webSocketState = "connecting"
+        Task { [weak self] in
+            guard let self else { return }
+            let opened = await self.webSocket.connect(url, configuration: configuration)
+            if !opened {
+                self.webSocketState = "closed"
+                self.validationMessage = L10n.string("compose.invalidWebSocketURL")
+                return
+            }
+            self.startWebSocketPolling()
+        }
+        return true
+    }
+
+    func sendWebSocketText() {
+        let text = webSocketDraft
+        guard !text.isEmpty else { return }
+        Task { await webSocket.send(text) }
+        webSocketDraft = ""
+    }
+
+    func disconnectWebSocket() {
+        webSocketPollTask?.cancel()
+        webSocketPollTask = nil
+        Task { [weak self] in
+            await self?.webSocket.disconnect()
+        }
+        webSocketState = "closed"
+    }
+
+    /// The session is an actor, so the view reads a published mirror refreshed on a timer.
+    private func startWebSocketPolling() {
+        webSocketPollTask?.cancel()
+        webSocketPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let messages = await self.webSocket.messages
+                let state = await self.webSocket.state
+                if self.webSocketMessages != messages { self.webSocketMessages = messages }
+                if self.webSocketState != state.rawValue { self.webSocketState = state.rawValue }
+                try? await Task.sleep(for: .milliseconds(200))
             }
         }
     }
@@ -123,6 +224,7 @@ final class ComposeModel: ObservableObject {
         resultFlow = nil
         capturedFlowID = nil
         validationMessage = nil
+        refreshWebSocketFlag()
         return true
     }
 
@@ -132,6 +234,7 @@ final class ComposeModel: ObservableObject {
         resultFlow = nil
         capturedFlowID = nil
         validationMessage = nil
+        refreshWebSocketFlag()
     }
 
     /// Load a saved request back into the editor.
@@ -140,5 +243,11 @@ final class ComposeModel: ObservableObject {
         resultFlow = nil
         capturedFlowID = nil
         validationMessage = nil
+        refreshWebSocketFlag()
+    }
+
+    /// Reopen a logged exchange without editing it.
+    func load(history entry: ComposeHistoryEntry) {
+        load(entry.request)
     }
 }

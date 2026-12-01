@@ -94,6 +94,49 @@ final class ComposeStoreTests: XCTestCase {
         XCTAssertNil(store.request(named: "missing"))
     }
 
+    func testHistoryIsNewestFirstAndCapped() {
+        let store = ComposeStore()
+        store.historyLimit = 3
+        for index in 0..<5 {
+            store.record(ComposeHistoryEntry(
+                request: ComposeRequest(url: "https://x/\(index)"),
+                statusCode: 200
+            ))
+        }
+        XCTAssertEqual(store.history.count, 3)
+        XCTAssertEqual(store.history.first?.request.url, "https://x/4")
+        XCTAssertEqual(store.history.last?.request.url, "https://x/2")
+    }
+
+    func testHistoryRemovalAndClear() {
+        let store = ComposeStore()
+        let first = ComposeHistoryEntry(request: ComposeRequest(url: "https://a"), statusCode: 200)
+        store.record(first)
+        store.record(ComposeHistoryEntry(request: ComposeRequest(url: "https://b"), error: "x"))
+
+        store.removeHistory(id: first.id)
+        XCTAssertEqual(store.history.map { $0.request.url }, ["https://b"])
+
+        store.clearHistory()
+        XCTAssertTrue(store.history.isEmpty)
+    }
+
+    func testHistorySurvivesAReloadAndOldFilesStillLoad() throws {
+        let store = ComposeStore(persistenceURL: fileURL)
+        store.record(ComposeHistoryEntry(request: ComposeRequest(url: "https://kept"), statusCode: 200))
+        store.flushToDisk()
+
+        let reloaded = ComposeStore(persistenceURL: fileURL)
+        XCTAssertEqual(reloaded.history.count, 1)
+        XCTAssertEqual(reloaded.history.first?.request.url, "https://kept")
+
+        // A file written before the history existed must still load its requests.
+        try Data(#"{"apiVersion":1,"requests":[]}"#.utf8).write(to: fileURL)
+        let legacy = ComposeStore(persistenceURL: fileURL)
+        XCTAssertTrue(legacy.history.isEmpty)
+        XCTAssertTrue(legacy.requests.isEmpty)
+    }
+
     func testReloadPicksUpAnOutsideWrite() throws {
         let store = ComposeStore(persistenceURL: fileURL)
         store.upsert(ComposeRequest(name: "old", url: "https://old"))

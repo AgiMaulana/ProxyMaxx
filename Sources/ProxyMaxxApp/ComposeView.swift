@@ -73,6 +73,13 @@ struct ComposeView: View {
             TextField("compose.namePlaceholder", text: $composer.draft.name)
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 260)
+            Menu("compose.template") {
+                ForEach(ComposeTemplate.allCases) { template in
+                    Button(template.title) { composer.apply(template) }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
             Spacer()
             Button("common.done") { dismiss() }
                 .keyboardShortcut(.cancelAction)
@@ -81,6 +88,14 @@ struct ComposeView: View {
     }
 
     private var savedList: some View {
+        VSplitView {
+            savedRequestsList
+            historyList
+        }
+        .frame(minWidth: 190, idealWidth: 220)
+    }
+
+    private var savedRequestsList: some View {
         VStack(spacing: 0) {
             List(selection: $selection) {
                 ForEach(store.requests) { request in
@@ -120,7 +135,59 @@ struct ComposeView: View {
                 .opacity(0)
             }
         }
-        .frame(minWidth: 190, idealWidth: 220)
+    }
+
+    /// The log of what was sent, newest first. Selecting one reopens it for editing.
+    private var historyList: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("compose.history").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if !store.history.isEmpty {
+                    Button("common.clear", action: store.clearHistory)
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(store.history) { entry in
+                        Button {
+                            composer.load(history: entry)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.summary)
+                                    .lineLimit(1)
+                                    .font(.caption)
+                                Text(entry.sentAt, style: .time)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("compose.historyLoad") { composer.load(history: entry) }
+                            Button("common.delete", role: .destructive) { store.removeHistory(id: entry.id) }
+                        }
+                    }
+                }
+            }
+            .overlay {
+                if store.history.isEmpty {
+                    Text("compose.historyEmpty")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .padding(8)
+                }
+            }
+        }
     }
 
     private var editor: some View {
@@ -151,6 +218,7 @@ struct ComposeView: View {
                     .font(.system(.body, design: .monospaced))
                     // Pasting a whole cURL command here turns it into a request.
                     .onSubmit { composer.importCURL(composer.draft.url) }
+                    .onChange(of: composer.draft.url) { _, _ in composer.refreshWebSocketFlag() }
             }
             if let message = composer.validationMessage {
                 Text(message).font(.caption).foregroundStyle(.red)
@@ -171,7 +239,16 @@ struct ComposeView: View {
         }
     }
 
+    @ViewBuilder
     private var bodyCard: some View {
+        if composer.isWebSocket {
+            webSocketCard
+        } else {
+            httpBodyCard
+        }
+    }
+
+    private var httpBodyCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("compose.body")
                 .font(.headline)
@@ -184,6 +261,69 @@ struct ComposeView: View {
             .frame(minHeight: 110, maxHeight: 180)
             .cornerRadius(6)
         }
+    }
+
+    /// A live socket: connect, send frames, read what comes back.
+    ///
+    /// Nothing here writes to the capture; under `viaProxy` the engine records the
+    /// handshake as a flow of its own.
+    private var webSocketCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("compose.webSocket").font(.headline)
+                Text(composer.webSocketState)
+                    .font(.caption)
+                    .foregroundStyle(composer.webSocketState == "open" ? .green : .secondary)
+                Spacer()
+                if composer.webSocketState == "open" {
+                    Button("compose.disconnect") { composer.disconnectWebSocket() }
+                        .font(.caption)
+                } else {
+                    Button("compose.connect") { composer.connectWebSocket() }
+                        .font(.caption)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(composer.webSocketMessages.enumerated()), id: \.offset) { _, message in
+                        HStack(alignment: .top, spacing: 6) {
+                            Text(message.direction == .clientToServer ? "↑" : "↓")
+                                .font(.caption2)
+                                .foregroundStyle(message.direction == .clientToServer ? .blue : .green)
+                            Text(message.opcode)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Text(Self.frameText(message))
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(6)
+            }
+            .frame(minHeight: 120, maxHeight: 240)
+            .background(Color(nsColor: .textBackgroundColor))
+            .cornerRadius(6)
+
+            HStack(spacing: 6) {
+                TextField("compose.webSocketPlaceholder", text: $composer.webSocketDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .onSubmit { composer.sendWebSocketText() }
+                Button("compose.sendFrame") { composer.sendWebSocketText() }
+                    .disabled(composer.webSocketState != "open" || composer.webSocketDraft.isEmpty)
+            }
+        }
+    }
+
+    private static func frameText(_ message: WebSocketMessage) -> String {
+        if let text = String(data: message.payload, encoding: .utf8), !text.isEmpty {
+            return text
+        }
+        return message.payload.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
     }
 
     private var routeCard: some View {
@@ -246,13 +386,23 @@ struct ComposeView: View {
                 dismiss()
             }
             .keyboardShortcut(.cancelAction)
-            Button {
-                composer.send()
-            } label: {
-                Label("compose.send", systemImage: "paperplane.fill")
+            if composer.isWebSocket {
+                Button {
+                    composer.connectWebSocket()
+                } label: {
+                    Label("compose.connect", systemImage: "bolt.horizontal")
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(composer.draft.url.trimmingCharacters(in: .whitespaces).isEmpty)
+            } else {
+                Button {
+                    composer.send()
+                } label: {
+                    Label("compose.send", systemImage: "paperplane.fill")
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(composer.isSending || composer.draft.url.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(composer.isSending || composer.draft.url.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         .padding(16)
     }

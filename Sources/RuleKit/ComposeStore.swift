@@ -11,20 +11,29 @@ import FlowKit
 public struct ComposeFile: Codable, Equatable, Sendable {
     public var apiVersion: Int
     public var requests: [ComposeRequest]
+    /// Newest first. Optional on disk: a file written before the history existed
+    /// decodes with an empty log rather than failing whole.
+    public var history: [ComposeHistoryEntry]
 
-    public init(apiVersion: Int = 1, requests: [ComposeRequest] = []) {
+    public init(
+        apiVersion: Int = 1,
+        requests: [ComposeRequest] = [],
+        history: [ComposeHistoryEntry] = []
+    ) {
         self.apiVersion = apiVersion
         self.requests = requests
+        self.history = history
     }
 
     private enum CodingKeys: String, CodingKey {
-        case apiVersion, requests
+        case apiVersion, requests, history
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         apiVersion = try container.decodeIfPresent(Int.self, forKey: .apiVersion) ?? 1
         requests = try container.decodeIfPresent([ComposeRequest].self, forKey: .requests) ?? []
+        history = try container.decodeIfPresent([ComposeHistoryEntry].self, forKey: .history) ?? []
     }
 
     public func encoded() throws -> Data {
@@ -43,6 +52,12 @@ public struct ComposeFile: Codable, Equatable, Sendable {
 @MainActor
 public final class ComposeStore: ObservableObject {
     @Published public private(set) var requests: [ComposeRequest] = []
+    /// Newest first, capped by `historyLimit`. A log, not a collection: it survives
+    /// relaunches but is never what Save writes.
+    @Published public private(set) var history: [ComposeHistoryEntry] = []
+
+    /// How many exchanges the log keeps. Old entries fall off the end.
+    public var historyLimit = 100
 
     /// Where the collection lives; `nil` keeps the store in memory only, which is what
     /// tests want so they never read each other's leftovers.
@@ -66,6 +81,7 @@ public final class ComposeStore: ObservableObject {
         guard let data = try? Data(contentsOf: url),
               let file = try? JSONDecoder().decode(ComposeFile.self, from: data) else { return }
         requests = file.requests
+        history = file.history
     }
 
     /// Re-read the file. The window calls this when it opens so a CLI write is picked up
@@ -77,7 +93,7 @@ public final class ComposeStore: ObservableObject {
 
     private func save() {
         guard let persistenceURL else { return }
-        guard let data = try? ComposeFile(requests: requests).encoded() else { return }
+        guard let data = try? ComposeFile(requests: requests, history: history).encoded() else { return }
         try? FileManager.default.createDirectory(
             at: persistenceURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
@@ -91,7 +107,7 @@ public final class ComposeStore: ObservableObject {
     }
 
     public func currentFile() -> ComposeFile {
-        ComposeFile(requests: requests)
+        ComposeFile(requests: requests, history: history)
     }
 
     // MARK: - Mutation
@@ -107,6 +123,24 @@ public final class ComposeStore: ObservableObject {
 
     public func remove(id: UUID) {
         requests.removeAll { $0.id == id }
+    }
+
+    // MARK: - History
+
+    /// Log a finished exchange. Newest first, trimmed to `historyLimit`.
+    public func record(_ entry: ComposeHistoryEntry) {
+        history.insert(entry, at: 0)
+        if history.count > historyLimit {
+            history.removeLast(history.count - historyLimit)
+        }
+    }
+
+    public func removeHistory(id: UUID) {
+        history.removeAll { $0.id == id }
+    }
+
+    public func clearHistory() {
+        history.removeAll()
     }
 
     /// A saved request by name, or by its `METHOD url` fallback.

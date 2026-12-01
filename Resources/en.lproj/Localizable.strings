@@ -690,6 +690,16 @@
 "compose.removeHeaderHelp" = "Remove this header";
 "compose.body" = "Body";
 "compose.namePlaceholder" = "Request name";
+"compose.template" = "Template";
+"compose.history" = "History";
+"compose.historyEmpty" = "No requests sent yet.";
+"compose.historyLoad" = "Open in Editor";
+"compose.webSocket" = "WebSocket";
+"compose.connect" = "Connect";
+"compose.disconnect" = "Disconnect";
+"compose.sendFrame" = "Send Frame";
+"compose.webSocketPlaceholder" = "Frame text";
+"compose.invalidWebSocketURL" = "A WebSocket URL needs a ws:// or wss:// scheme and a host.";
 "compose.urlPlaceholder" = "https://example.com/api";
 "compose.invalidURL" = "That URL cannot be parsed. Include a host, for example https://example.com.";
 "compose.routeDirect" = "Direct";
