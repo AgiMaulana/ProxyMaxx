@@ -161,7 +161,7 @@ enum ServeCommand {
             )
         }
         note("listening on 127.0.0.1:\(boundPort) [\(flowMode) flow lines]" + (socksPort == nil ? "" : ", socks \(engine.boundSocksPort ?? socksPort!)"))
-        note("rules: \(engine.mapLocalRules.count) map local from \(rulesFile.path) (watching for changes)")
+        note("rules: \(engine.mapLocalRules.count) map local, \(engine.mapRemoteRules.count) map remote from \(rulesFile.path) (watching for changes)")
         note("session log: \(sessionLog.url.path) (read it with `proxymaxx-cli flows`)")
         note("set http_proxy/https_proxy (or a device) to 127.0.0.1:\(boundPort); SIGINT stops")
 
@@ -173,7 +173,7 @@ enum ServeCommand {
                 if let stamp = modified(at: rulesFile), stamp != lastModified, lastModified != nil {
                     let fresh = RuleFile.load(from: rulesFile)
                     apply(fresh, to: engine)
-                    note("rules reloaded: \(fresh.mapLocalRules.count) map local")
+                    note("rules reloaded: \(fresh.mapLocalRules.count) map local, \(fresh.mapRemoteRules.count) map remote")
                 }
                 lastModified = modified(at: rulesFile)
                 try? await Task.sleep(for: .milliseconds(400))
@@ -212,6 +212,7 @@ enum ServeCommand {
     private static func apply(_ file: RuleFile, to engine: ProxyEngine) {
         engine.sslProxyingPolicy = file.isSSLProxyingEnabled ? file.sslProxyingPolicy : SSLProxyingPolicy(include: [], exclude: [])
         engine.mapLocalRules = file.isMapLocalEnabled ? file.mapLocalRules : []
+        engine.mapRemoteRules = file.isMapRemoteEnabled ? file.mapRemoteRules : []
         engine.blockListRules = file.isBlockListEnabled ? file.blockListRules : []
         engine.allowListRules = file.isAllowListEnabled ? file.allowListRules : []
     }
