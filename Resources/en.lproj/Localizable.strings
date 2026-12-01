@@ -53,6 +53,7 @@
 "common.mapLocal" = "Local Override";
 "common.mapRemote" = "Map Remote";
 "common.blockList" = "Block List";
+"common.diff" = "Diff";
 "common.sslProxying" = "TLS Inspect";
 "common.certificates" = "Certificates";
 "common.android" = "Android";
@@ -654,3 +655,25 @@
 "mapRemote.urlRequired" = "A URL is required.";
 "mapRemote.hostRequired" = "A destination host is required.";
 "mapRemote.portInvalid" = "The port must be between 1 and 65535.";
+
+"menu.diff" = "Diff…";
+"diff.title" = "Diff";
+"diff.compareWith" = "Compare with…";
+"diff.chooseTwo" = "Choose two captures to compare";
+"diff.chooseFlowTitle" = "Choose a flow";
+"diff.left" = "Left";
+"diff.right" = "Right";
+"diff.noneChosen" = "Nothing chosen";
+"diff.useSelection" = "Use the selected flow";
+"diff.chooseFlow" = "Choose flow…";
+"diff.openHAR" = "Open HAR…";
+"diff.headers" = "Headers";
+"diff.body" = "Body";
+"diff.identical" = "The two captures are identical";
+"diff.different" = "The two captures differ";
+"diff.truncated" = "The body was too large and is shown truncated.";
+"diff.binaryBody" = "These bodies are binary; only their sizes can be compared.";
+"diff.oneSideBody" = "Only one side has a body.";
+"diff.noHeaderChanges" = "No header changes.";
+"diff.noResponse" = "This body cannot be compared as text.";
+"diff.harEmpty" = "That archive has no requests to compare.";

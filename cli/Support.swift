@@ -126,6 +126,14 @@ enum Help {
                            by default, or to --output PATH. The same filters apply,
                            so an archive can hold one host or one app. It cannot be
                            combined with --follow or --text.
+      proxymaxx-cli flows diff ID_A ID_B  [--format unified|json|summary] [--out PATH]
+                           [--body-lines N]
+      proxymaxx-cli flows diff --file-a A.har --file-b B.har [--entry-a N] [--entry-b N]
+                           Compare two captured exchanges: two flows from the session
+                           log, two entries from HTTP Archives, or one of each. Prints a
+                           unified diff by default, or --format json / summary. Exits 1
+                           when the two are identical, so `... && echo same` reads
+                           naturally.
       proxymaxx-cli status                 Print owner/pid/ports of the running proxy.
       proxymaxx-cli version [--short] [--json]
                            Print the installed version of ProxyMaxx. --short prints
