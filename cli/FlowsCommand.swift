@@ -1,6 +1,7 @@
 import Foundation
 import FlowKit
 import RuleKit
+import SystemKit
 
 /// `proxymaxx-cli flows`: read the session the engine captured, narrowed the same way the
 /// app's filter bar narrows its table. This is the pull half of the filters menu — the
@@ -19,6 +20,7 @@ enum FlowsCommand {
         let asText = arguments.has("text")
         let follow = arguments.has("follow")
         let failOnMatch = arguments.has("fail-on-match")
+        let format = try parseFormat(arguments)
 
         func emit(_ flow: Flow) {
             asText ? print(FlowFormat.text(flow)) : FlowFormat.emit(flow, mode: mode)
@@ -32,6 +34,11 @@ enum FlowsCommand {
             var matched = SessionLog.read(url: url).filter(selected)
             // `--limit` keeps the newest N, then prints them oldest-first as captured.
             if let limit { matched = Array(matched.suffix(limit)) }
+            if let format {
+                try write(matched, format: format, arguments: arguments)
+                if failOnMatch, !matched.isEmpty { exit(ExitCode.matchedFlows) }
+                return
+            }
             for flow in matched { emit(flow) }
             if failOnMatch, !matched.isEmpty { exit(ExitCode.matchedFlows) }
             return
@@ -117,6 +124,37 @@ enum FlowsCommand {
         }
         if let choice = choices.first { filter.sidebarSelection = choice.selection }
         return filter
+    }
+
+    /// `--format har` writes an HTTP Archive instead of NDJSON. Anything else, or
+    /// no flag at all, keeps the line-per-flow shape the `serve` stream uses.
+    private static func parseFormat(_ arguments: Arguments) throws -> String? {
+        guard let format = arguments.value("format"), !format.isEmpty else { return nil }
+        guard format == "har" else {
+            throw CLIError("--format must be har; omit it for NDJSON")
+        }
+        guard !arguments.has("follow") else {
+            throw CLIError("--format har writes one document, so it cannot be used with --follow")
+        }
+        return format
+    }
+
+    /// Write the selected flows as a HAR document to `--output`, or to stdout.
+    ///
+    /// `--text` is a line-oriented view of a live stream, so it has no meaning for a
+    /// single archive; combining the two is refused rather than silently ignored.
+    private static func write(_ flows: [Flow], format: String, arguments: Arguments) throws {
+        guard !arguments.has("text") else {
+            throw CLIError("--format har and --text are different views; choose one")
+        }
+        let version = InstalledVersion.info().version
+        guard let output = arguments.value("output") ?? arguments.value("o"), !output.isEmpty else {
+            FileHandle.standardOutput.write(try HARExporter.data(for: flows, creatorVersion: version))
+            return
+        }
+        let url = URL(fileURLWithPath: (output as NSString).expandingTildeInPath)
+        try HARExporter.write(flows, to: url, creatorVersion: version)
+        note("exported \(flows.count) flow\(flows.count == 1 ? "" : "s") to \(url.path)")
     }
 
     /// `--since` accepts a duration (`30s`, `5m`, `2h`, `1d`) or bare seconds.

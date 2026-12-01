@@ -99,6 +99,9 @@
 "main.copyURL" = "Copy URL";
 "main.export" = "Export";
 "main.exportCurl" = "cURL";
+"main.exportHAR" = "HAR (this flow)…";
+"main.exportAllHAR" = "HAR (%lld flows)…";
+"exportHAR.empty" = "There are no flows to export.";
 "main.noFlowSelected" = "No flow selected";
 "main.err" = "ERR";
 "main.selectFlow" = "Select a flow to inspect it";

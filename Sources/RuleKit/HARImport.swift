@@ -1,12 +1,13 @@
 import Foundation
 import FlowKit
 
-/// A parsed HTTP Archive (`.har`) document, trimmed to the fields a Map Local
-/// override needs.
+/// A parsed HTTP Archive (`.har`) document.
 ///
 /// Every field is optional so real-world HARs — which disagree about which
 /// members they include — still decode; the importer treats a missing field as
-/// "no data" rather than a parse failure.
+/// "no data" rather than a parse failure. The same tolerance lets ``HARExporter``
+/// fill in the members an override never reads (timings, sizes, query strings)
+/// without a second model.
 public struct HARDocument: Codable, Sendable {
     public var log: HARLog?
 
@@ -14,48 +15,186 @@ public struct HARDocument: Codable, Sendable {
 }
 
 public struct HARLog: Codable, Sendable {
+    public var version: String?
+    public var creator: HARCreator?
     public var entries: [HAREntry]?
 
-    public init(entries: [HAREntry]?) { self.entries = entries }
+    public init(version: String? = nil, creator: HARCreator? = nil, entries: [HAREntry]?) {
+        self.version = version
+        self.creator = creator
+        self.entries = entries
+    }
+}
+
+/// The application that wrote the archive.
+public struct HARCreator: Codable, Sendable {
+    public var name: String?
+    public var version: String?
+
+    public init(name: String?, version: String?) {
+        self.name = name
+        self.version = version
+    }
 }
 
 public struct HAREntry: Codable, Sendable {
+    public var startedDateTime: String?
+    /// Total elapsed time in milliseconds.
+    public var time: Double?
     public var request: HARRequest?
     public var response: HARResponse?
+    public var timings: HARTimings?
+    public var comment: String?
+    /// WebSocket frames recorded after a `101`, in DevTools' `_webSocketMessages` shape.
+    public var webSocketMessages: [HARWebSocketMessage]?
 
-    public init(request: HARRequest?, response: HARResponse?) {
+    public init(
+        startedDateTime: String? = nil,
+        time: Double? = nil,
+        request: HARRequest?,
+        response: HARResponse?,
+        timings: HARTimings? = nil,
+        comment: String? = nil,
+        webSocketMessages: [HARWebSocketMessage]? = nil
+    ) {
+        self.startedDateTime = startedDateTime
+        self.time = time
         self.request = request
         self.response = response
+        self.timings = timings
+        self.comment = comment
+        self.webSocketMessages = webSocketMessages
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case startedDateTime, time, request, response, timings, comment
+        case webSocketMessages = "_webSocketMessages"
+    }
+}
+
+/// Per-phase timings in milliseconds, `-1` where the phase was not observed.
+public struct HARTimings: Codable, Sendable {
+    public var blocked: Double?
+    public var dns: Double?
+    public var connect: Double?
+    public var ssl: Double?
+    public var send: Double?
+    public var wait: Double?
+    public var receive: Double?
+
+    public init(
+        blocked: Double? = nil,
+        dns: Double? = nil,
+        connect: Double? = nil,
+        ssl: Double? = nil,
+        send: Double? = nil,
+        wait: Double? = nil,
+        receive: Double? = nil
+    ) {
+        self.blocked = blocked
+        self.dns = dns
+        self.connect = connect
+        self.ssl = ssl
+        self.send = send
+        self.wait = wait
+        self.receive = receive
+    }
+}
+
+public struct HARWebSocketMessage: Codable, Sendable {
+    /// `send` for a frame the client wrote, `receive` for one the server sent.
+    public var type: String?
+    public var time: Double?
+    public var opcode: Int?
+    public var data: String?
+
+    public init(type: String?, time: Double?, opcode: Int?, data: String?) {
+        self.type = type
+        self.time = time
+        self.opcode = opcode
+        self.data = data
     }
 }
 
 public struct HARRequest: Codable, Sendable {
     public var method: String?
     public var url: String?
+    public var httpVersion: String?
     public var headers: [HARNameValue]?
+    public var queryString: [HARNameValue]?
+    public var headersSize: Int?
+    public var bodySize: Int?
+    public var postData: HARPostData?
 
-    public init(method: String?, url: String?, headers: [HARNameValue]?) {
+    public init(
+        method: String?,
+        url: String?,
+        headers: [HARNameValue]?,
+        httpVersion: String? = nil,
+        queryString: [HARNameValue]? = nil,
+        headersSize: Int? = nil,
+        bodySize: Int? = nil,
+        postData: HARPostData? = nil
+    ) {
         self.method = method
         self.url = url
         self.headers = headers
+        self.httpVersion = httpVersion
+        self.queryString = queryString
+        self.headersSize = headersSize
+        self.bodySize = bodySize
+        self.postData = postData
+    }
+}
+
+/// A captured request body: its form fields when they exist, and its text.
+public struct HARPostData: Codable, Sendable {
+    public var mimeType: String?
+    public var text: String?
+    public var params: [HARNameValue]?
+    /// `base64` when ``text`` carries bytes that are not valid UTF-8.
+    public var encoding: String?
+
+    public init(mimeType: String?, text: String?, params: [HARNameValue]? = nil, encoding: String? = nil) {
+        self.mimeType = mimeType
+        self.text = text
+        self.params = params
+        self.encoding = encoding
     }
 }
 
 public struct HARResponse: Codable, Sendable {
     public var status: Int?
     public var statusText: String?
+    public var httpVersion: String?
     public var headers: [HARNameValue]?
     public var content: HARContent?
+    public var redirectURL: String?
+    public var headersSize: Int?
+    public var bodySize: Int?
 
-    public init(status: Int?, statusText: String?, headers: [HARNameValue]?, content: HARContent?) {
+    public init(
+        status: Int?,
+        statusText: String?,
+        headers: [HARNameValue]?,
+        content: HARContent?,
+        httpVersion: String? = nil,
+        redirectURL: String? = nil,
+        headersSize: Int? = nil,
+        bodySize: Int? = nil
+    ) {
         self.status = status
         self.statusText = statusText
         self.headers = headers
         self.content = content
+        self.httpVersion = httpVersion
+        self.redirectURL = redirectURL
+        self.headersSize = headersSize
+        self.bodySize = bodySize
     }
 }
 
-public struct HARNameValue: Codable, Sendable {
+public struct HARNameValue: Codable, Sendable, Equatable {
     public var name: String?
     public var value: String?
 
@@ -66,17 +205,21 @@ public struct HARNameValue: Codable, Sendable {
 }
 
 public struct HARContent: Codable, Sendable {
+    /// The decoded body length in bytes.
     public var size: Int?
     public var mimeType: String?
     /// The decoded body text, or base64 when ``encoding`` is `"base64"`.
     public var text: String?
     public var encoding: String?
+    /// Bytes saved by the recorded `Content-Encoding`, when the body was inflated.
+    public var compression: Int?
 
-    public init(size: Int?, mimeType: String?, text: String?, encoding: String?) {
+    public init(size: Int?, mimeType: String?, text: String?, encoding: String? = nil, compression: Int? = nil) {
         self.size = size
         self.mimeType = mimeType
         self.text = text
         self.encoding = encoding
+        self.compression = compression
     }
 }
 

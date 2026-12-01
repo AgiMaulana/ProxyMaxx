@@ -804,6 +804,38 @@ final class AppModel: ObservableObject {
         showMapLocalWindow = true
     }
 
+    /// Export `flows` as an HTTP Archive, the format browser devtools, Charles,
+    /// Proxyman and mitmproxy read.
+    ///
+    /// The panel asks for a destination first, because a HAR of a busy session is
+    /// large and writing it before knowing where it goes would leave a stray file
+    /// on any cancellation.
+    func exportHAR(_ flows: [Flow], suggestedName: String = "proxyMaxx-capture") {
+        guard !flows.isEmpty else {
+            lastError = L10n.string("exportHAR.empty")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = suggestedName + ".har"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        do {
+            try HARExporter.write(flows, to: destination, creatorVersion: InstalledVersion.info().version)
+            log("Exported \(flows.count) flow\(flows.count == 1 ? "" : "s") to \(destination.path)")
+        } catch {
+            lastError = "\(error)"
+            log("HAR export failed: \(error)")
+            reportUnexpectedFailure(
+                error,
+                component: "RuleKit.HARExport",
+                operation: "export-har",
+                errorCode: "har-export-failed"
+            )
+        }
+    }
+
     // MARK: - System proxy
 
     func setSystemProxy(_ enabled: Bool) {
