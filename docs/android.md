@@ -7,21 +7,24 @@ Two things are needed to capture an Android device or emulator:
 2. **Trust the certificate.** Without it, HTTPS is carried but cannot be decrypted — every
    TLS handshake fails instead.
 
-ProxyMaxx automates both from **Android → Install Certificate on Android…**.
+ProxyMaxx automates both from **ProxyMaxx → Install on Android…**.
 
 ## The emulator guide
 
-**Android → Open Android Emulator Guide** (or the Android button in the toolbar) opens a window
-that picks a connected device, shows the proxy address it will use, and runs the installer.
+**ProxyMaxx → Open Android Emulator Guide** (or the Android button in the window's toolbar)
+opens a window that picks a connected device, shows the proxy address it will use, and runs the
+installer.
 
-`Advanced Mode` chooses the route:
+**Step 2, "How to get root access"**, offers three routes in a segmented control:
 
 | Mode | What it does |
 |---|---|
 | **Automatic** | `adb root` on a Google APIs image; on a Google Play AVD it offers the bundled Magisk route instead. |
-| **Google APIs (adb root)** | Only the `adb root` path. Nothing is patched; an unrootable AVD is reported rather than modified. |
-| **Manual command** | Touches nothing. Shows the exact command to run yourself. |
-| **Revert all changes** | Clears the proxy, removes the tunnel app, and returns a Magisk AVD to a stock boot. |
+| **adb root** | Only the `adb root` path. Nothing is patched; an unrootable AVD is reported rather than modified. |
+| **Manual** | Touches nothing. Shows the exact command to run yourself. |
+
+**Revert all changes** is a separate button beside **Install certificate & proxy**, not a mode:
+it clears the proxy, removes the tunnel app, and returns a Magisk AVD to a stock boot.
 
 The proxy address is `10.0.2.2:<HTTP port>` for an emulator — that is how an AVD reaches its
 host — and this Mac's LAN address for a real device. The SOCKS5 port is passed to the tunnel
@@ -76,14 +79,14 @@ only accepts the system store, so it is not a substitute.
 
 ## Physical devices
 
-**Android → Open Android Device Guide** covers the manual steps: set the Wi-Fi proxy to this
+**ProxyMaxx → Open Android Device Guide** covers the manual steps: set the Wi-Fi proxy to this
 Mac's LAN address and port, then install the exported CA. The installer puts the certificate in
 the **system** trust store, so an app that ships its own network-security configuration trusts
 it. An app that pins a specific certificate still refuses the intercepted leaf, and that kind of
 pinning cannot be worked around by installing a CA.
 
 The certificate install is a real change to a real device, and the user-store copy persists
-across reboots until Revert removes it, so real devices are only processed when **Also process
+across reboots until Revert removes it, so real devices are only processed when **Also set up
 attached physical devices** is ticked.
 
 ## The tunnel app
