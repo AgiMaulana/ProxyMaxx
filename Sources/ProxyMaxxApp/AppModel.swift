@@ -411,6 +411,9 @@ final class AppModel: ObservableObject {
     @Published var showMapLocalWindow = false
     @Published var showBlockListWindow = false
     @Published var showMapRemoteWindow = false
+    /// The Diff window, with the flow the table handed over as its left side.
+    @Published var showDiffWindow = false
+    @Published var diffSeed: Flow?
 
     let flowStore = FlowStore()
     /// Point the store at `Application Support` so the rule lists survive a restart.
@@ -807,6 +810,13 @@ final class AppModel: ObservableObject {
         ruleStore.addMapLocalRule(rule)
         applyRules()
         showMapLocalWindow = true
+    }
+
+    /// Open the Diff window with `flow` already on the left, so a right-click on a row
+    /// asks only for the other side.
+    func compareFlow(_ flow: Flow) {
+        diffSeed = flow
+        showDiffWindow = true
     }
 
     /// Export `flows` as an HTTP Archive, the format browser devtools, Charles,

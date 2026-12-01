@@ -54,6 +54,7 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 | Android CA injection | One click | Pro | No | Manual | No |
 | Frida unpinning | No | Pro | No | Yes | Addon |
 | HAR import/export | Yes | Pro | Yes | Yes | Yes |
+| Diff | Yes | No | Compare | Yes | Addon |
 | Headless CLI | Yes | No | No | Yes | Yes |
 | Open source | Yes | Yes | No | No | Yes |
 
@@ -230,6 +231,26 @@ production API at a local build, or a staging host, without touching the client.
 - Managed in the **Map Remote** window (⇧⌘M) or headless with `proxymaxx-cli rules
   map-remote`.
 
+### Diff
+
+Compare two captured exchanges side by side — two flows from the session, two entries
+from `.har` files, or one of each. Status, request and response headers, and bodies
+line up in two columns with each side's line numbers and the changed lines tinted, so
+the difference between a working response and a broken one is visible without reading
+both in full.
+
+- Open it from the **Diff** button, ⇧⌘D, or a row's **Compare with…** menu, which puts
+  that row on the left and asks only for the other side.
+- Bodies render exactly as the inspector renders them, so a JSON body is compared
+  pretty-printed and a form body as `name = value` pairs; a body too large to render is
+  truncated at the same cap.
+- Binary bodies compare by size and byte equality; a body present on only one side says
+  so rather than showing a misleading empty column.
+- The comparison is the same engine the CLI runs: `proxymaxx-cli flows diff <id-a>
+  <id-b>`, or `--file-a a.har --file-b b.har` for archives, with `--format unified`,
+  `json` or `summary`. It exits non-zero when the two are identical, so
+  `proxymaxx-cli flows diff a b || echo "no change"` reads naturally.
+
 ### Certificates and system proxy
 
 - One-click certificate install into the user trust domain, and CA export.
@@ -277,9 +298,37 @@ production API at a local build, or a staging host, without touching the client.
 
 ## Roadmap
 
-Not yet implemented, planned in order: Breakpoint, Scripting (JavaScriptCore),
-DNS Spoofing, Network Throttling, Reverse Proxy, External/SOCKS proxy,
-Compose, Diff, GraphQL/Protobuf, MCP server.
+Not yet implemented, ordered by how contained the change is.
+
+**Contained — no proxy-pipeline change:**
+
+1. **MCP server** — wraps the CLI surface that already exists over JSON-RPC; no engine
+   work, and every rule and flow command is already headless.
+2. **Compose** — an outbound request builder; reuses the flow models and the inspector
+   rather than adding a relay path.
+3. **GraphQL/Protobuf** — read-only body decoding in the inspector, alongside the JSON
+   and form renderers.
+
+**One choke point — a dial or a listener change:**
+
+4. **Reverse Proxy** — a second listener over the existing forwarder.
+5. **External/SOCKS proxy** — an upstream hop inside `connectUpstream`.
+6. **DNS Spoofing** — rules plus one dial override, and the TLS SNI that follows from it.
+
+**Cross-cutting — touches every transport surface:**
+
+7. **Network Throttling** — needs per-stream ordered pacing on HTTP/1.1 and on h2, where
+   frames for one stream cannot be delayed out of order.
+8. **Scripting (JavaScriptCore)** — a bridge on each surface: HTTP/1.1, the h2 relay, the
+   h2 client leg and WebSocket frames.
+9. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
+   held exchanges.
+
+The order follows blast radius. A `Contained` item needs no knowledge of the NIO
+pipeline. A `One choke point` item funnels through a single function but must be
+hardened across the three transports. A `Cross-cutting` item has to intervene at every
+relay path — `HTTPForwardHandler`, `HTTP2FrameRelay`, `HTTP2ProxyHandler`,
+`TunnelRelayHandler` — which is why the most requested of them come last.
 
 ## Quick start
 
@@ -314,6 +363,7 @@ window, and `stop` shuts it down:
 Scripts/build-cli.sh                            # -> Resources/proxymaxx-cli
 proxymaxx-cli serve --detach --port 9090         # fire-and-forget; returns at once
 proxymaxx-cli flows --host api.example.com --method POST
+proxymaxx-cli flows diff <id-a> <id-b> --format unified   # compare two captures
 proxymaxx-cli stop
 ```
 
@@ -491,7 +541,7 @@ sudo networksetup -setsecurewebproxystate "Wi-Fi" off
 
 ```
 Sources/
-  FlowKit       Flow and HTTP models, MIME parsing, body formatting, FlowStore
+  FlowKit       Flow and HTTP models, MIME parsing, body formatting, FlowStore, FlowDiff
   ClientKit     Per-connection process attribution, app identity and icon lookup
   CertKit       Root CA and per-host leaf generation, caching, on-disk storage
   RuleKit       Wildcard matching, MatchingRule, SSLProxyingPolicy, Map Local and Map Remote

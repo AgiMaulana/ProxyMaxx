@@ -28,6 +28,16 @@ private enum BodyMode: CaseIterable {
         case .hex: return "common.hex"
         }
     }
+
+    /// The shared renderer's mode, so the inspector and the diff view cannot drift
+    /// apart on how a body is presented.
+    var renderMode: BodyRenderMode {
+        switch self {
+        case .pretty: return .pretty
+        case .raw: return .raw
+        case .hex: return .hex
+        }
+    }
 }
 
 /// Request/response inspector for a single captured flow.
@@ -592,23 +602,11 @@ private struct BodyPayloadView: View, Equatable {
     /// The find bar matches against this same text, so counters and jumps agree.
     static func renderedText(data: Data, contentType: MIMEType?, mode: BodyMode) -> String {
         let limit = mode == .hex ? FlowDetailView.maxHexPreviewBytes : FlowDetailView.maxFormattedPreviewBytes
-        let activeData = data.count > limit ? data.prefix(limit) : data
-        switch mode {
-        case .hex:
-            return BodyFormatting.hexDump(activeData)
-        case .raw:
-            return BodyFormatting.text(from: activeData, contentType: contentType) ?? ""
-        case .pretty:
-            if contentType?.isJSON == true || BodyFormatting.isValidJSON(activeData) {
-                return BodyFormatting.prettyJSON(activeData) ?? (BodyFormatting.text(from: activeData, contentType: contentType) ?? "")
-            }
-            if contentType?.isForm == true {
-                let pairs = BodyFormatting.formPairs(activeData)
-                if !pairs.isEmpty {
-                    return pairs.map { "\($0.name) = \($0.value)" }.joined(separator: "\n")
-                }
-            }
-            return BodyFormatting.text(from: activeData, contentType: contentType) ?? BodyFormatting.hexDump(activeData)
-        }
+        return BodyFormatting.rendered(
+            data: data,
+            contentType: contentType,
+            mode: mode.renderMode,
+            limit: limit
+        )
     }
 }
