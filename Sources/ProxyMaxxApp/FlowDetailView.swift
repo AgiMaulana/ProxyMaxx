@@ -1,5 +1,6 @@
 import SwiftUI
 import FlowKit
+import RuleKit
 import CodeGenKit
 
 /// Which half of the transaction the inspector shows.
@@ -449,6 +450,21 @@ struct FlowDetailView: View {
                     Text(L10n.format("inspector.decoded", encoding))
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                if let declared = ProtobufResolver(rules: model.ruleStore.protobufRules)
+                    .declaredMessageType(for: flow, isRequest: isRequest) {
+                    // Named by a rule or the content type. When no schema defines it the
+                    // body still renders, by field number — say why.
+                    if model.ruleStore.isProtobufEnabled,
+                       ProtobufResolver(rules: model.ruleStore.protobufRules)
+                           .isSchemaMissing(for: flow, isRequest: isRequest) {
+                        Label("inspector.schemaMissing", systemImage: "questionmark.circle")
+                            .font(.caption).foregroundStyle(.orange)
+                            .help("inspector.schemaMissingHelp")
+                    } else {
+                        Text(declared)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Text(BodyFormatting.byteCount(displayData.count))
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("", selection: $bodyMode) {
@@ -463,6 +479,7 @@ struct FlowDetailView: View {
                 contentType: contentType,
                 mode: bodyMode,
                 version: flow.revision ?? 0,
+                protobuf: protobufContext(isRequest: isRequest),
                 findJump: findJump,
                 onFind: openFind
             )
@@ -501,6 +518,13 @@ struct FlowDetailView: View {
         findJump = FindMatchJump(range: matches[wrapped])
     }
 
+    /// The schema and message type a rule or the content type resolved for one side.
+    private func protobufContext(isRequest: Bool) -> ProtobufDecodeContext? {
+        guard model.ruleStore.isProtobufEnabled else { return nil }
+        return ProtobufResolver(rules: model.ruleStore.protobufRules)
+            .context(for: flow, isRequest: isRequest)
+    }
+
     private var activeBodyPayload: (data: Data, contentType: MIMEType?, encoding: String?, isRequest: Bool)? {
         switch side {
         case .request:
@@ -522,7 +546,12 @@ struct FlowDetailView: View {
         )
         let displayData = decoded ?? payload.data
         if payload.contentType?.isImage == true, NSImage(data: displayData) != nil { return nil }
-        return BodyPayloadView.renderedText(data: displayData, contentType: payload.contentType, mode: bodyMode)
+        return BodyPayloadView.renderedText(
+            data: displayData,
+            contentType: payload.contentType,
+            mode: bodyMode,
+            protobuf: protobufContext(isRequest: payload.isRequest)
+        )
     }
 }
 
@@ -537,6 +566,8 @@ private struct BodyPayloadView: View, Equatable {
     let contentType: MIMEType?
     let mode: BodyMode
     var version: Int = 0
+    /// Schema and message type for a protobuf body, resolved by the inspector.
+    var protobuf: ProtobufDecodeContext?
     var findJump: FindMatchJump?
     var onFind: () -> Void = {}
 
@@ -595,18 +626,24 @@ private struct BodyPayloadView: View, Equatable {
     }
 
     private var renderedBody: String {
-        Self.renderedText(data: data, contentType: contentType, mode: mode)
+        Self.renderedText(data: data, contentType: contentType, mode: mode, protobuf: protobuf)
     }
 
     /// The body string exactly as the inspector shows it, truncation included.
     /// The find bar matches against this same text, so counters and jumps agree.
-    static func renderedText(data: Data, contentType: MIMEType?, mode: BodyMode) -> String {
+    static func renderedText(
+        data: Data,
+        contentType: MIMEType?,
+        mode: BodyMode,
+        protobuf: ProtobufDecodeContext? = nil
+    ) -> String {
         let limit = mode == .hex ? FlowDetailView.maxHexPreviewBytes : FlowDetailView.maxFormattedPreviewBytes
         return BodyFormatting.rendered(
             data: data,
             contentType: contentType,
             mode: mode.renderMode,
-            limit: limit
+            limit: limit,
+            protobuf: protobuf
         )
     }
 }

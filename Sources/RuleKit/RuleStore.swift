@@ -25,6 +25,10 @@ public final class RuleStore: ObservableObject {
     @Published public var mapRemoteRules: [MapRemoteRule] = []
     @Published public var isMapRemoteEnabled: Bool = true
 
+    /// Protobuf decoding rules, in the order they are evaluated.
+    @Published public var protobufRules: [ProtobufRule] = []
+    @Published public var isProtobufEnabled: Bool = false
+
     public let bundleStorageDirectory: URL
 
     /// Where the rules are saved on disk; `nil` keeps the store in memory only, which is
@@ -93,6 +97,8 @@ public final class RuleStore: ObservableObject {
         allowListRules = state.allowListRules
         isMapRemoteEnabled = state.isMapRemoteEnabled
         mapRemoteRules = state.mapRemoteRules
+        isProtobufEnabled = state.isProtobufEnabled
+        protobufRules = state.protobufRules
     }
 
     private func save() {
@@ -135,7 +141,9 @@ public final class RuleStore: ObservableObject {
             isAllowListEnabled: isAllowListEnabled,
             allowListRules: allowListRules,
             isMapRemoteEnabled: isMapRemoteEnabled,
-            mapRemoteRules: mapRemoteRules
+            mapRemoteRules: mapRemoteRules,
+            isProtobufEnabled: isProtobufEnabled,
+            protobufRules: protobufRules
         )
     }
 
@@ -329,6 +337,35 @@ public final class RuleStore: ObservableObject {
 
     public func clearMapRemoteRules() {
         mapRemoteRules.removeAll()
+    }
+
+    // MARK: - Protobuf
+
+    /// The rules the proxy should apply right now, in evaluation order.
+    public var effectiveProtobufRules: [ProtobufRule] {
+        isProtobufEnabled ? protobufRules : []
+    }
+
+    public func addProtobufRule(_ rule: ProtobufRule) {
+        protobufRules.append(rule)
+    }
+
+    public func updateProtobufRule(_ rule: ProtobufRule) {
+        guard let index = protobufRules.firstIndex(where: { $0.id == rule.id }) else { return }
+        protobufRules[index] = rule
+    }
+
+    public func removeProtobufRules(ids: Set<UUID>) {
+        protobufRules.removeAll { ids.contains($0.id) }
+    }
+
+    public func clearProtobufRules() {
+        protobufRules.removeAll()
+    }
+
+    public func setProtobufRule(id: UUID, enabled: Bool) {
+        guard let index = protobufRules.firstIndex(where: { $0.id == id }) else { return }
+        protobufRules[index].isEnabled = enabled
     }
 
     public func setMapRemoteRule(id: UUID, enabled: Bool) {

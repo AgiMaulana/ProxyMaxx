@@ -33,8 +33,12 @@ public struct MIMEType: Codable, Hashable, Sendable {
 
     public var charset: String? { parameters["charset"] }
 
+    /// Renderable as text. A protobuf or gRPC body is decoded to text by
+    /// `BodyFormatting`, so it belongs here rather than in the binary path, and the diff
+    /// view compares two of them line by line like any other text body.
     public var isText: Bool {
-        type == "text" || isJSON || subtype == "xml" || subtype == "javascript" || subtype == "x-www-form-urlencoded"
+        type == "text" || isJSON || isProtobuf || isGRPC
+            || subtype == "xml" || subtype == "javascript" || subtype == "x-www-form-urlencoded"
     }
 
     public var isJSON: Bool {
@@ -63,8 +67,40 @@ public struct MIMEType: Codable, Hashable, Sendable {
         !isText && !isImage && !isJSON && !isXML && !isForm && !isMultipart && !isJavaScript && !isCSS
     }
 
+    /// `application/graphql` carries the bare document; a JSON envelope is recognised
+    /// by its `query` key, not by the content type, so the header is not needed for it.
     public var isGraphQL: Bool {
-        isJSON && parameters["x-graphql"] != nil
+        subtype == "graphql" || parameters["x-graphql"] != nil
+    }
+
+    /// Protobuf wire format, declared.
+    public var isProtobuf: Bool {
+        subtype == "protobuf" || subtype == "x-protobuf" || subtype.hasSuffix("+protobuf")
+    }
+
+    /// gRPC: `application/grpc`, with or without a `+proto`/`+json` suffix.
+    public var isGRPC: Bool {
+        type == "application" && subtype.hasPrefix("grpc")
+    }
+
+    /// gRPC-Web frames a trailer frame after the messages, marked by the high bit of its
+    /// five-byte prefix; plain gRPC never sets it. The media type is
+    /// `application/grpc-web`, optionally with a `+proto` or `+json` suffix.
+    public var isGRPCWeb: Bool {
+        isGRPC && (subtype.hasPrefix("grpc-web") || subtype.hasSuffix("+web"))
+    }
+
+    /// The message type a protobuf body declares, when it declares one.
+    ///
+    /// gRPC carries the body's message type in the content type rather than in the body,
+    /// so a request may name it as `application/grpc+proto; messageType=demo.User`, or
+    /// with the shorter `type=` some clients send. Nil means the body has to be read with
+    /// a rule or not at all.
+    public var protobufMessageType: String? {
+        for key in ["messagetype", "message-type", "x-protobuf-message-type", "type"] {
+            if let value = parameters[key], !value.isEmpty { return value }
+        }
+        return nil
     }
 
     /// Guess a content type from a file extension.

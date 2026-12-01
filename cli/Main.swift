@@ -83,6 +83,8 @@ struct ProxyMaxxCLI {
             case "map-remote", "scripting", "reverse-proxy",
                  "network-condition", "no-caching", "dns-spoofing", "breakpoint":
                 ToolCommand.unsupported(command, reason: "The \(command) tool is not implemented in this build yet.")
+            case "protobuf":
+                try await ProtobufCommand.run(arguments.after(command))
             case "paths":
                 printPaths()
             default:

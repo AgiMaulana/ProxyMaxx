@@ -11,12 +11,12 @@ import RuleKit
 /// `CommandIPC` when the app owns the proxy, the shared rule file otherwise.
 enum RulesCommand {
     /// Tools with a working rule set behind them.
-    static let supportedTools = ["map-local", "map-remote", "ssl-proxying", "block-list", "allow-list"]
+    static let supportedTools = ["map-local", "map-remote", "ssl-proxying", "block-list", "allow-list", "protobuf"]
     /// Every tool the shipped CLI names, so an agent gets the same vocabulary here and a
     /// precise "not in this build" instead of "unknown command" for the rest.
     static let knownTools = supportedTools + [
         "breakpoint", "scripting", "network-condition",
-        "reverse-proxy", "protobuf", "dns-spoofing",
+        "reverse-proxy", "dns-spoofing",
     ]
 
     static func run(_ arguments: Arguments) async throws {
@@ -43,9 +43,149 @@ enum RulesCommand {
         switch tool {
         case "map-local": try await mapLocal(action: action, arguments: rest)
         case "map-remote": try await mapRemote(action: action, arguments: rest)
+        case "protobuf": try await protobuf(action: action, arguments: rest)
         case "block-list": try await blockList(tool: tool, list: .block, action: action, arguments: rest)
         case "allow-list": try await blockList(tool: tool, list: .allow, action: action, arguments: rest)
         default: try await sslProxying(action: action, arguments: rest)
+        }
+    }
+
+    // MARK: - Protobuf
+
+    private static func protobuf(action: String, arguments: Arguments) async throws {
+        switch action {
+        case "list": try await listProtobuf(arguments)
+        case "get": try await getProtobuf(arguments)
+        case "create": try await createProtobuf(arguments)
+        case "update": try await updateProtobuf(arguments)
+        case "delete": try await deleteProtobuf(arguments)
+        case "enable": try await setProtobufEnabled(arguments, enabled: true)
+        case "disable": try await setProtobufEnabled(arguments, enabled: false)
+        default:
+            throw CLIError("protobuf has no '\(action)' action", hint: "list|get|create|update|delete|enable|disable")
+        }
+    }
+
+    /// The rules and the master switch, from the rule file both front ends share.
+    private static func protobufSnapshot(_ arguments: Arguments) throws -> (rules: [ProtobufRule], enabled: Bool) {
+        let file = try RuleCommand.loadRulesFile(RuleCommand.resolveRulesFile(arguments))
+        return (file.protobufRules, file.isProtobufEnabled)
+    }
+
+    private static func listProtobuf(_ arguments: Arguments) async throws {
+        let snapshot = try protobufSnapshot(arguments)
+        var rules = snapshot.rules
+        if let only = try boolValue(arguments, "enabled") { rules = rules.filter { $0.isEnabled == only } }
+        RulesEnvelope.emit(
+            tool: "protobuf",
+            action: "list",
+            data: ["enabled": snapshot.enabled, "rules": rules.map(ProtobufJSON.object)]
+        )
+    }
+
+    private static func getProtobuf(_ arguments: Arguments) async throws {
+        let snapshot = try protobufSnapshot(arguments)
+        guard let id = idArgument(arguments),
+              let rule = snapshot.rules.first(where: { $0.id == id }) else {
+            RulesEnvelope.fail(tool: "protobuf", action: "get", code: "not_found", message: "no rule with that id")
+        }
+        RulesEnvelope.emit(tool: "protobuf", action: "get", data: ProtobufJSON.object(rule))
+    }
+
+    private static func createProtobuf(_ arguments: Arguments) async throws {
+        var rule = ProtobufRule()
+        if let input = arguments.value("input") {
+            try ProtobufJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        if let url = arguments.positional.first { rule.url = url }
+        try applyProtobufFlags(arguments, to: &rule)
+        guard !rule.url.trimmingCharacters(in: .whitespaces).isEmpty else {
+            RulesEnvelope.fail(
+                tool: "protobuf", action: "create", code: "invalid_input",
+                message: "create needs a URL, e.g. `rules protobuf create 'api.example.com/*' --message-type demo.User`"
+            )
+        }
+        guard rule.isActionable else {
+            RulesEnvelope.fail(
+                tool: "protobuf", action: "create", code: "invalid_input",
+                message: "create needs --message-type naming a message the imported schemas define"
+            )
+        }
+        let url = RuleCommand.resolveRulesFile(arguments)
+        var file = try RuleCommand.loadRulesFile(url)
+        file.protobufRules.append(rule)
+        file.isProtobufEnabled = true
+        try file.write(to: url)
+        RulesEnvelope.emit(tool: "protobuf", action: "create", data: ProtobufJSON.object(rule))
+    }
+
+    private static func updateProtobuf(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "protobuf", action: "update", code: "invalid_input", message: "update needs a rule id")
+        }
+        let path = RuleCommand.resolveRulesFile(arguments)
+        var file = try RuleCommand.loadRulesFile(path)
+        guard let index = file.protobufRules.firstIndex(where: { $0.id == id }) else {
+            RulesEnvelope.fail(tool: "protobuf", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+        }
+        var rule = file.protobufRules[index]
+        if let input = arguments.value("input") {
+            try ProtobufJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        try applyProtobufFlags(arguments, to: &rule)
+        file.protobufRules[index] = rule
+        try file.write(to: path)
+        RulesEnvelope.emit(tool: "protobuf", action: "update", data: ProtobufJSON.object(rule))
+    }
+
+    private static func deleteProtobuf(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "protobuf", action: "delete", code: "invalid_input", message: "delete needs a rule id")
+        }
+        let path = RuleCommand.resolveRulesFile(arguments)
+        var file = try RuleCommand.loadRulesFile(path)
+        let before = file.protobufRules.count
+        file.protobufRules.removeAll { $0.id == id }
+        guard file.protobufRules.count < before else {
+            RulesEnvelope.fail(tool: "protobuf", action: "delete", code: "not_found", message: "no rule with id \(id.uuidString)")
+        }
+        try file.write(to: path)
+        RulesEnvelope.emit(tool: "protobuf", action: "delete", data: ["deleted": id.uuidString])
+    }
+
+    private static func setProtobufEnabled(_ arguments: Arguments, enabled: Bool) async throws {
+        let path = RuleCommand.resolveRulesFile(arguments)
+        var file = try RuleCommand.loadRulesFile(path)
+        if let id = idArgument(arguments) {
+            guard let index = file.protobufRules.firstIndex(where: { $0.id == id }) else {
+                RulesEnvelope.fail(tool: "protobuf", action: enabled ? "enable" : "disable", code: "not_found", message: "no rule with id \(id.uuidString)")
+            }
+            file.protobufRules[index].isEnabled = enabled
+        } else {
+            file.isProtobufEnabled = enabled
+        }
+        try file.write(to: path)
+        RulesEnvelope.emit(tool: "protobuf", action: enabled ? "enable" : "disable", data: ["enabled": enabled])
+    }
+
+    private static func applyProtobufFlags(_ arguments: Arguments, to rule: inout ProtobufRule) throws {
+        if let name = arguments.value("name") { rule.name = name }
+        if let method = arguments.value("method") { rule.method = MethodMatch(method) }
+        if let match = arguments.value("match") {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let enabled = try boolValue(arguments, "enabled") { rule.isEnabled = enabled }
+        if let include = try boolValue(arguments, "include-subpaths") { rule.includePath = include }
+        if let type = arguments.value("message-type") { rule.requestMessageType = type }
+        if let type = arguments.value("response-message-type") { rule.responseMessageType = type }
+        if let mode = arguments.value("payload-mode") {
+            guard let parsed = ProtobufPayloadMode(rawValue: mode) else {
+                throw CLIError("payload-mode must be auto|singleMessage|delimited")
+            }
+            rule.payloadMode = parsed
         }
     }
 
