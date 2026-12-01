@@ -158,6 +158,18 @@ final class RequestSenderTests: XCTestCase {
         XCTAssertEqual(sent, Data("hello".utf8))
     }
 
+    func testZeroTimeoutMeansNoDeadlineAndRedirectsDefaultToFollow() {
+        let unlimited = RequestSenderConfiguration(timeout: 0).sessionConfiguration()
+        XCTAssertGreaterThan(unlimited.timeoutIntervalForRequest, 60 * 60 * 24)
+        XCTAssertGreaterThan(unlimited.timeoutIntervalForResource, 60 * 60 * 24)
+
+        let bounded = RequestSenderConfiguration(timeout: 15).sessionConfiguration()
+        XCTAssertEqual(bounded.timeoutIntervalForRequest, 15)
+
+        XCTAssertTrue(RequestSenderConfiguration().followRedirects)
+        XCTAssertFalse(RequestSenderConfiguration(followRedirects: false).followRedirects)
+    }
+
     func testDirectAvoidsTheSystemProxyAndViaProxyPointsAtTheEngine() {
         let direct = RequestSenderConfiguration(route: .direct).sessionConfiguration()
         XCTAssertEqual(direct.connectionProxyDictionary?.isEmpty ?? true, true)

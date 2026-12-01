@@ -13,18 +13,23 @@ public struct RequestSenderConfiguration: Sendable {
     public var route: Route
     public var proxyHost: String
     public var proxyPort: Int
+    /// 0 means no timeout.
     public var timeout: TimeInterval
+    /// On by default, as `URLSession` is; Compose exposes the switch.
+    public var followRedirects: Bool
 
     public init(
         route: Route = .direct,
         proxyHost: String = "127.0.0.1",
         proxyPort: Int = 9090,
-        timeout: TimeInterval = 60
+        timeout: TimeInterval = 60,
+        followRedirects: Bool = true
     ) {
         self.route = route
         self.proxyHost = proxyHost
         self.proxyPort = proxyPort
         self.timeout = timeout
+        self.followRedirects = followRedirects
     }
 
     /// The session settings this route needs. An empty `connectionProxyDictionary` is
@@ -33,8 +38,11 @@ public struct RequestSenderConfiguration: Sendable {
     /// it without asking.
     public func sessionConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = timeout
-        configuration.timeoutIntervalForResource = timeout
+        // 0 means "no timeout", but URLSession reads 0 as a very short deadline, so the
+        // sentinel maps to its own long default instead.
+        let hasDeadline = timeout > 0
+        configuration.timeoutIntervalForRequest = hasDeadline ? timeout : 60 * 60 * 24 * 365
+        configuration.timeoutIntervalForResource = hasDeadline ? timeout : 60 * 60 * 24 * 365
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         switch route {
         case .direct:
@@ -67,9 +75,33 @@ public enum RequestSender {
         _ request: HTTPRequest,
         configuration: RequestSenderConfiguration = .init()
     ) async -> Flow {
-        let session = URLSession(configuration: configuration.sessionConfiguration())
+        let session = URLSession(
+            configuration: configuration.sessionConfiguration(),
+            delegate: RedirectPolicy(following: configuration.followRedirects),
+            delegateQueue: nil
+        )
         defer { session.finishTasksAndInvalidate() }
         return await send(request, session: session)
+    }
+
+    /// Stops at the first `3xx` when the user turned follow-redirects off.
+    ///
+    /// `URLSessionConfiguration` has no switch for this, so the decision has to come from
+    /// a delegate. Returning nil hands back the redirect response itself, which is what
+    /// someone inspecting a `302` wants to see.
+    private final class RedirectPolicy: NSObject, URLSessionTaskDelegate {
+        let following: Bool
+        init(following: Bool) { self.following = following }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(following ? request : nil)
+        }
     }
 
     /// The session is a parameter so tests can stub transport with a `URLProtocol`.

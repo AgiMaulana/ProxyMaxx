@@ -149,9 +149,24 @@ struct ComposeView: View {
                 TextField("compose.urlPlaceholder", text: $composer.draft.url)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
+                    // Pasting a whole cURL command here turns it into a request.
+                    .onSubmit { composer.importCURL(composer.draft.url) }
             }
             if let message = composer.validationMessage {
                 Text(message).font(.caption).foregroundStyle(.red)
+            }
+            HStack(spacing: 10) {
+                Toggle("compose.followRedirects", isOn: $composer.followRedirects)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                Button("compose.importCurl") {
+                    composer.draft.url = ""
+                    composer.importCURL(pasteboardString)
+                }
+                .font(.caption)
+                .disabled(pasteboardString.isEmpty)
+                .help("compose.importCurlHelp")
+                Spacer()
             }
         }
     }
@@ -182,12 +197,15 @@ struct ComposeView: View {
             .frame(width: 280)
             .help("compose.routeHelp")
 
-            Text("compose.timeout")
-                .foregroundStyle(.secondary)
-            TextField("", value: $composer.timeout, format: .number)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 70)
-            Text("compose.seconds").foregroundStyle(.secondary)
+            Text("compose.timeout").foregroundStyle(.secondary)
+            Picker("", selection: $composer.timeout) {
+                Text("compose.noTimeout").tag(TimeInterval(0))
+                Text("compose.timeout15").tag(TimeInterval(15))
+                Text("compose.timeout30").tag(TimeInterval(30))
+                Text("compose.timeout60").tag(TimeInterval(60))
+            }
+            .labelsHidden()
+            .frame(width: 130)
 
             Spacer()
             if composer.isSending { ProgressView().controlSize(.small) }
@@ -245,6 +263,10 @@ struct ComposeView: View {
         copy.name = request.displayName
         store.upsert(copy)
         selection = copy.id
+    }
+
+    private var pasteboardString: String {
+        NSPasteboard.general.string(forType: .string) ?? ""
     }
 
     private static let methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
