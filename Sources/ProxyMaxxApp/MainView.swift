@@ -450,6 +450,7 @@ struct MainView: View {
 
             Button { showSSLProxying = true } label: { Label("common.sslProxying", systemImage: "lock.shield") }
             Button { model.showMapLocalWindow = true } label: { Label("common.mapLocal", systemImage: "doc.badge.gearshape") }
+            Button { model.showMapRemoteWindow = true } label: { Label("common.mapRemote", systemImage: "arrow.triangle.swap") }
             Button { model.showBlockListWindow = true } label: { Label("common.blockList", systemImage: "hand.raised") }
             Button { model.showCertificateSheet = true } label: { Label("common.certificates", systemImage: "checkmark.seal") }
             Button {

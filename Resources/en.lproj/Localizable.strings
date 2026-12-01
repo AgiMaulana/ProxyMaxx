@@ -51,6 +51,7 @@
 "common.untitled" = "Untitled";
 "common.any" = "ANY";
 "common.mapLocal" = "Local Override";
+"common.mapRemote" = "Map Remote";
 "common.blockList" = "Block List";
 "common.sslProxying" = "TLS Inspect";
 "common.certificates" = "Certificates";
