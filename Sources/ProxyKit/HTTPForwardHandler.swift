@@ -327,6 +327,7 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         // A Map Remote match does not answer the request: it swaps the origin the dial
         // below reaches, so the same exchange is made against another host.
         var dialTarget = resolved
+        var keepsOriginalHost = false
         if let verdict = engine.resolution(for: request) {
             switch verdict {
             case .served(let resolution):
@@ -335,6 +336,7 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             case .remapped(let resolution):
                 recorder.markRemapped(resolution)
                 dialTarget = Self.remappedTarget(resolution, fallback: resolved)
+                keepsOriginalHost = resolution.keepsOriginalHost
             case .blocked(let resolution):
                 writeBlockedResponse(resolution, on: channel, keepAlive: head.isKeepAlive, suppressBody: head.method == .HEAD, recorder: recorder)
                 return
@@ -345,10 +347,12 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
 
         // The upstream request carries the remapped origin, while the captured request
         // still describes what the client asked for: the inspector shows the URL the app
-        // called, and the remap is named beside it.
+        // called, and the remap is named beside it. A rule that keeps the original host
+        // leaves `Host` as the client sent it, so an origin routing on vhosts still
+        // recognises the site.
         var upstreamHead = HTTPRequestHead(version: head.version, method: head.method, uri: dialTarget.path)
         var upstreamHeaders = headers
-        upstreamHeaders["Host"] = dialTarget.hostHeader
+        if !keepsOriginalHost { upstreamHeaders["Host"] = dialTarget.hostHeader }
         upstreamHead.headers = upstreamHeaders.nio
 
         engine.connectUpstream(

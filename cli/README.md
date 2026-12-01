@@ -299,9 +299,10 @@ proxymaxx-cli rules map-remote disable          # the whole tool
 
 Fields: `--name --method --match contains|wildcard|regex|exact --include-subpaths --enabled`,
 plus `--to URL` for a one-stop destination or `--scheme --host --port --path` field by
-field, and `--input PATH|-` as for Map Local. A `--to` URL may carry a path. `--path`
-replaces the request's path; leave it unset to keep the path and query the client asked for.
-The flow a remap produces carries `remapped: true`, `remappedBy` and `remappedTo`.
+field, `--preserve-host` to keep the client's `Host`, and `--input PATH|-` as for Map
+Local. A `--to` URL may carry a path. `--path` replaces the request's path; leave it unset
+to keep the path and query the client asked for. The flow a remap produces carries
+`remapped: true`, `remappedBy` and `remappedTo`.
 
 ### Allow and Block lists
 

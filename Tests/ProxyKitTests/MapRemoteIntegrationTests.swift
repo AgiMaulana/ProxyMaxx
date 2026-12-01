@@ -125,6 +125,27 @@ final class MapRemoteIntegrationTests: XCTestCase {
         XCTAssertEqual(proxy.destination.receivedRequests, ["POST /remapped"])
     }
 
+    func testARuleCanKeepTheClientsHostHeader() throws {
+        let proxy = try start()
+        defer { proxy.stop() }
+
+        var rule = pathRule(
+            "/remapped",
+            destination: MapRemoteDestination(scheme: "http", host: "127.0.0.1", port: proxy.destinationPort)
+        )
+        rule.keepsOriginalHost = true
+        proxy.engine.mapRemoteRules = [rule]
+
+        let result = try curlThroughProxy(proxy.engine, url: "http://127.0.0.1:\(proxy.originPort)/remapped")
+        XCTAssertEqual(result.output, "from-destination", "the dial still goes to the destination")
+
+        XCTAssertEqual(
+            proxy.destination.receivedHosts, ["127.0.0.1:\(proxy.originPort)"],
+            "the destination sees the Host the client asked for, not its own authority"
+        )
+        XCTAssertTrue(proxy.origin.receivedRequests.isEmpty)
+    }
+
     // MARK: - Precedence
 
     func testMapLocalAnswersBeforeMapRemote() throws {

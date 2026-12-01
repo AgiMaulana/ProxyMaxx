@@ -411,6 +411,7 @@ enum MapRemoteJSON {
             "host": rule.destination.host,
             "port": rule.destination.port,
             "path": rule.destination.path ?? "",
+            "preserve_host": rule.keepsOriginalHost,
         ]
     }
 
@@ -427,6 +428,7 @@ enum MapRemoteJSON {
             rule.matchStyle = style
         }
         if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
+        if let preserve = object["preserve_host"] as? Bool { rule.keepsOriginalHost = preserve }
 
         var destination = rule.destination
         var touched = false

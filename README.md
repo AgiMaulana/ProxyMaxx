@@ -218,6 +218,9 @@ production API at a local build, or a staging host, without touching the client.
 - A destination carries its own scheme, host and port. The request's path and query are
   kept unless the rule names a path, so the common case — send this host's traffic to
   `127.0.0.1:3000` — leaves the endpoint the app called intact.
+- **Keep the original Host header** when the destination routes on virtual hosts: the
+  request still goes to the destination, but the origin sees the `Host` the client asked
+  for instead of the destination's authority.
 - Precedence is **Map Local → Map Remote → Allow → Block → forward**, so a mocked URL
   keeps winning, and a remap happens before a block written against the original URL.
 - The captured flow keeps the URL the client asked for and names the rule and the origin

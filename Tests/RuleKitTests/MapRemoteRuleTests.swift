@@ -162,6 +162,38 @@ final class MapRemoteRuleTests: XCTestCase {
         XCTAssertEqual(decoded, original)
     }
 
+    // MARK: - Host preservation
+
+    func testKeepingTheOriginalHostIsCarriedIntoTheResolution() throws {
+        var kept = rule("api.example.test/*")
+        kept.keepsOriginalHost = true
+
+        guard case .remapped(let resolution)? = MapRemoteResponder.resolve(request: request(), rules: [kept]) else {
+            return XCTFail("expected a remap")
+        }
+        XCTAssertTrue(resolution.keepsOriginalHost)
+        XCTAssertEqual(resolution.targetHost, "127.0.0.1", "the dial still goes to the destination")
+        XCTAssertEqual(resolution.originalHost, "api.example.test", "the client's Host is what the origin sees")
+    }
+
+    func testRewritingTheHostIsTheDefault() throws {
+        guard case .remapped(let resolution)? = MapRemoteResponder.resolve(
+            request: request(), rules: [rule("api.example.test/*")]
+        ) else {
+            return XCTFail("expected a remap")
+        }
+        XCTAssertFalse(resolution.keepsOriginalHost, "a rule that says nothing replaces Host with the destination")
+    }
+
+    func testAKeeperDecodesFromAFileWrittenBeforeTheFieldExisted() throws {
+        let json = """
+        {"id":"\(UUID().uuidString)","url":"api.example.test/*",
+         "destination":{"scheme":"http","host":"127.0.0.1","port":3000}}
+        """
+        let decoded = try JSONDecoder().decode(MapRemoteRule.self, from: Data(json.utf8))
+        XCTAssertFalse(decoded.keepsOriginalHost)
+    }
+
     func testAMinimalRuleShapeStillDecodes() throws {
         // What an older build or a hand-written payload might carry: only an id and a URL.
         let json = #"{"id":"\#(UUID().uuidString)","url":"api.example.test/*"}"#

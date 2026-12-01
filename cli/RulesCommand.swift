@@ -590,6 +590,7 @@ enum RulesCommand {
         }
         if let enabled = try boolValue(arguments, "enabled") { rule.isEnabled = enabled }
         if let include = try boolValue(arguments, "include-subpaths") { rule.includePath = include }
+        if let preserve = try boolValue(arguments, "preserve-host") { rule.keepsOriginalHost = preserve }
         if let scheme = arguments.value("scheme") { rule.destination.scheme = MapRemoteDestination.normalizeScheme(scheme) }
         if let host = arguments.value("host") { rule.destination.host = host }
         if let port = arguments.value("port").flatMap(Int.init) {

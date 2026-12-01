@@ -14,6 +14,9 @@ public struct MapRemoteResolution: Sendable {
     public let targetPort: Int
     public let targetScheme: String
     public let targetPath: String
+    /// True when the request must keep the `Host` header the client sent rather than
+    /// name the destination. The dial still uses `targetHost`.
+    public let keepsOriginalHost: Bool
 
     /// One line for the inspector: what was remapped and to where.
     public var sourceDescription: String {
@@ -57,7 +60,8 @@ public enum MapRemoteResponder {
                 targetScheme: destination.scheme,
                 // A rule that names no path keeps the request's own path and query, so a
                 // host-only remap preserves the endpoint the app was calling.
-                targetPath: destination.path ?? request.path
+                targetPath: destination.path ?? request.path,
+                keepsOriginalHost: rule.keepsOriginalHost
             )
         )
     }

@@ -43,6 +43,8 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         var isRemapped = false
         /// The origin a remapped stream dials, consumed when the dial starts.
         var remapTarget: ResolvedTarget?
+        /// The rule keeps the client's `Host`, so the destination is not named upstream.
+        var keepsOriginalHost = false
         /// The request body bytes seen so far, held only on a remapped stream: its own
         /// dial needs the whole request before it can be replayed upstream.
         var body = Data()
@@ -352,6 +354,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                         // The dial target keeps the client's path unless the rule
                         // replaced it, and rides the same TLS state as the tunnel.
                         stream.isRemapped = true
+                        stream.keepsOriginalHost = resolution.keepsOriginalHost
                         stream.remapTarget = ResolvedTarget(
                             scheme: resolution.targetScheme,
                             host: resolution.targetHost,
@@ -575,6 +578,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         stream.remapTarget = nil
         let body = stream.body
         stream.body = Data()
+        let keepsOriginalHost = stream.keepsOriginalHost
         let recorder = stream.recorder
         let request = recorder.current.request
         let clientChannel = self.clientChannel
@@ -590,7 +594,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         )
         var headers = request.headers
         headers.remove(name: "Proxy-Connection")
-        headers["Host"] = target.hostHeader
+        if !keepsOriginalHost { headers["Host"] = target.hostHeader }
         head.headers = headers.nio
 
         dial(target) { upstreamChannel in

@@ -649,6 +649,8 @@
 "mapRemote.path" = "Path";
 "mapRemote.pathPlaceholder" = "Keep the request's own path";
 "mapRemote.destinationHelp" = "A matched request is sent here instead of its own origin. Leave the path empty to keep the request's path, which is what a host-only remap wants.";
+"mapRemote.keepOriginalHost" = "Keep the original Host header";
+"mapRemote.keepOriginalHostHelp" = "The request still goes to the destination, but the destination sees the Host the client asked for. Needed when the server routes on virtual hosts.";
 "mapRemote.urlRequired" = "A URL is required.";
 "mapRemote.hostRequired" = "A destination host is required.";
 "mapRemote.portInvalid" = "The port must be between 1 and 65535.";

@@ -395,6 +395,13 @@ struct MapRemoteEditorView: View {
                 Text("mapRemote.destinationHelp")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+
+                Divider()
+
+                Toggle("mapRemote.keepOriginalHost", isOn: $draft.keepsOriginalHost)
+                Text("mapRemote.keepOriginalHostHelp")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             .padding(6)
         }

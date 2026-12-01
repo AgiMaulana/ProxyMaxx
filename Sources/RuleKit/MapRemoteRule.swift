@@ -79,6 +79,12 @@ public struct MapRemoteRule: Identifiable, Codable, Hashable, Sendable {
     public var includePath: Bool
     /// Where a matched request is sent instead of its own origin.
     public var destination: MapRemoteDestination
+    /// Keep the client's `Host` header instead of replacing it with the destination's.
+    ///
+    /// The dial still goes to the destination; only the header the origin sees is the
+    /// one the client sent. That is what a remap to a virtual host needs — the local
+    /// server routes on `Host`, and rewriting it would fall through to its default site.
+    public var keepsOriginalHost: Bool
 
     public init(
         id: UUID = UUID(),
@@ -88,7 +94,8 @@ public struct MapRemoteRule: Identifiable, Codable, Hashable, Sendable {
         url: String = "",
         matchStyle: URLMatchStyle = .wildcard,
         includePath: Bool = true,
-        destination: MapRemoteDestination = MapRemoteDestination()
+        destination: MapRemoteDestination = MapRemoteDestination(),
+        keepsOriginalHost: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -98,6 +105,7 @@ public struct MapRemoteRule: Identifiable, Codable, Hashable, Sendable {
         self.matchStyle = matchStyle
         self.includePath = includePath
         self.destination = destination
+        self.keepsOriginalHost = keepsOriginalHost
     }
 
     // Every field added after the first release is `decodeIfPresent` with a default, so a
@@ -114,6 +122,7 @@ public struct MapRemoteRule: Identifiable, Codable, Hashable, Sendable {
         includePath = try container.decodeIfPresent(Bool.self, forKey: .includePath) ?? true
         destination = try container.decodeIfPresent(MapRemoteDestination.self, forKey: .destination)
             ?? MapRemoteDestination()
+        keepsOriginalHost = try container.decodeIfPresent(Bool.self, forKey: .keepsOriginalHost) ?? false
     }
 
     /// The value the URL column shows. An unnamed rule falls back to its pattern.

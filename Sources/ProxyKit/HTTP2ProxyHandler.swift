@@ -46,6 +46,9 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         /// The origin this stream is dialled against. A Map Remote match replaces it
         /// with the rule's destination; the captured request keeps the client's URL.
         var resolved: ResolvedTarget?
+        /// A remapped stream whose rule keeps the client's `Host`, so the upstream is
+        /// not told the destination's authority.
+        var keepsOriginalHost = false
 
         var body = Data()
         var sawRequestEnd = false
@@ -294,6 +297,7 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
             case .remapped(let resolution):
                 recorder.markRemapped(resolution)
                 stream.resolved = HTTPForwardHandler.remappedTarget(resolution, fallback: resolved)
+                stream.keepsOriginalHost = resolution.keepsOriginalHost
             case .blocked(let resolution):
                 stream.isLocallyServed = true
                 scheduleBlockedServe(streamID, response: resolution.response, source: resolution.sourceDescription, recorder: recorder)
@@ -319,9 +323,10 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         let request = recorder.current.request
         var upstreamHead = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: request.method), uri: resolved.path)
         // The captured request keeps the client's URL; only the wire follows a remap, so
-        // the upstream is told which host it is actually serving.
+        // the upstream is told which host it is actually serving — unless the rule keeps
+        // the client's `Host` on purpose.
         var upstreamHeaders = request.headers
-        upstreamHeaders["Host"] = resolved.hostHeader
+        if !stream.keepsOriginalHost { upstreamHeaders["Host"] = resolved.hostHeader }
         upstreamHead.headers = upstreamHeaders.nio
         let body = stream.body
 
