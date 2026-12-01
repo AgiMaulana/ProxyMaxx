@@ -74,6 +74,9 @@ struct MainView: View {
         .sheet(isPresented: $model.showDiffWindow) {
             DiffView(flows: flows, seed: model.diffSeed)
         }
+        .sheet(isPresented: $model.showComposeWindow) {
+            ComposeView(model: model, store: model.composeStore, seed: model.composeSeed)
+        }
         .sheet(isPresented: $model.showCertificateSheet) {
             CertificatesView().environmentObject(model)
         }
@@ -456,6 +459,9 @@ struct MainView: View {
             Button { model.showMapRemoteWindow = true } label: { Label("common.mapRemote", systemImage: "arrow.triangle.swap") }
             Button { model.showBlockListWindow = true } label: { Label("common.blockList", systemImage: "hand.raised") }
             Button { model.showDiffWindow = true } label: { Label("common.diff", systemImage: "square.split.2x1") }
+            Button { model.composeSeed = nil; model.showComposeWindow = true } label: {
+                Label("common.compose", systemImage: "paperplane")
+            }
             Button { model.showCertificateSheet = true } label: { Label("common.certificates", systemImage: "checkmark.seal") }
             Button {
                 model.refreshAndroidDevices()
@@ -649,6 +655,7 @@ struct MainView: View {
                     NSPasteboard.general.setString(flow.url, forType: .string)
                 }
                 Button("diff.compareWith") { model.compareFlow(flow) }
+                Button("compose.fromFlow") { model.composeFlow(flow) }
                 Menu("main.export") {
                     Button("main.exportCurl") {
                         NSPasteboard.general.clearContents()

@@ -79,6 +79,12 @@ struct ProxyMaxxApp: App {
                 Button("menu.diff") { model.showDiffWindow = true }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
 
+                Button("menu.compose") {
+                    model.composeSeed = nil
+                    model.showComposeWindow = true
+                }
+                .keyboardShortcut("n", modifiers: .command)
+
                 Divider()
 
                 Button("cert.installAndroid") {

@@ -304,8 +304,8 @@ Not yet implemented, ordered by how contained the change is.
 
 1. **MCP server** — wraps the CLI surface that already exists over JSON-RPC; no engine
    work, and every rule and flow command is already headless.
-2. **Compose** — an outbound request builder; reuses the flow models and the inspector
-   rather than adding a relay path.
+2. ~~**Compose** — an outbound request builder; reuses the flow models and the inspector
+   rather than adding a relay path.~~ *Shipped: ⌘N, with a saved collection.*
 3. **GraphQL/Protobuf** — read-only body decoding in the inspector, alongside the JSON
    and form renderers.
 

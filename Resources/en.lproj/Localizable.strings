@@ -54,6 +54,7 @@
 "common.mapRemote" = "Map Remote";
 "common.blockList" = "Block List";
 "common.diff" = "Diff";
+"common.compose" = "Compose";
 "common.sslProxying" = "TLS Inspect";
 "common.certificates" = "Certificates";
 "common.android" = "Android";
@@ -677,3 +678,31 @@
 "diff.noHeaderChanges" = "No header changes.";
 "diff.noResponse" = "This body cannot be compared as text.";
 "diff.harEmpty" = "That archive has no requests to compare.";
+
+/* MARK: Compose */
+"menu.compose" = "Compose…";
+"compose.title" = "Compose";
+"compose.fromFlow" = "Compose from this flow…";
+"compose.headers" = "Headers";
+"compose.headerName" = "Header";
+"compose.headerValue" = "Value";
+"compose.addHeader" = "+ Add header";
+"compose.removeHeaderHelp" = "Remove this header";
+"compose.body" = "Body";
+"compose.urlPlaceholder" = "https://example.com/api";
+"compose.namePlaceholder" = "Request name";
+"compose.invalidURL" = "That URL cannot be parsed. Include a host, for example https://example.com.";
+"compose.routeDirect" = "Direct";
+"compose.routeProxy" = "Through ProxyMaxx";
+"compose.routeHelp" = "Direct leaves the request out of the proxy, so no rule or capture applies. Through ProxyMaxx runs Map Local, Map Remote, the Allow/Block lists and capture on it.";
+"compose.timeout" = "Timeout";
+"compose.seconds" = "s";
+"compose.result" = "Result";
+"compose.captured" = "Captured";
+"compose.send" = "Send";
+"compose.load" = "Load";
+"compose.emptyCollection" = "No saved requests yet. Send one, then Save to collection.";
+"compose.saveToCollection" = "Save to Collection";
+"compose.saveTitle" = "Save Request";
+"compose.saveHelp" = "Give the request a name so it can be found in the list.";
+"compose.deleteTitle" = "Delete Saved Request?";

@@ -1,0 +1,251 @@
+import SwiftUI
+import FlowKit
+import RuleKit
+
+/// The Compose window: type a request, send it, read the answer in the capture inspector.
+///
+/// A sheet on `MainView` like every other tool. No relay path: `URLSession` dials and the
+/// result is an ordinary `Flow`, so `FlowDetailView` renders it with no changes.
+struct ComposeView: View {
+    @ObservedObject var store: ComposeStore
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var composer: ComposeModel
+
+    @State private var selection: UUID?
+    @State private var showSavePrompt = false
+    @State private var saveName = ""
+    @State private var pendingDelete: ComposeRequest?
+
+    init(model: AppModel, store: ComposeStore, seed: Flow? = nil) {
+        self.store = store
+        _composer = StateObject(wrappedValue: ComposeModel(model: model, seed: seed))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topBar
+            Divider()
+            HSplitView {
+                savedList
+                editor
+            }
+            Divider()
+            footer
+        }
+        .frame(width: 980, height: 720)
+        .onAppear {
+            // A CLI write is picked up here rather than requiring a relaunch.
+            store.reloadFromDisk()
+        }
+        .alert("compose.saveTitle", isPresented: $showSavePrompt) {
+            TextField("compose.namePlaceholder", text: $saveName)
+            Button("common.cancel", role: .cancel) {}
+            Button("common.save") { composer.save(to: store, name: saveName) }
+        } message: {
+            Text("compose.saveHelp")
+        }
+        .alert(
+            "compose.deleteTitle",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            )
+        ) {
+            Button("common.cancel", role: .cancel) { pendingDelete = nil }
+            Button("common.delete", role: .destructive) {
+                if let request = pendingDelete {
+                    store.remove(id: request.id)
+                    if selection == request.id { selection = nil }
+                }
+                pendingDelete = nil
+            }
+        } message: {
+            Text(pendingDelete?.displayName ?? "")
+        }
+    }
+
+    // MARK: - Chrome
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            Label("compose.title", systemImage: "paperplane")
+                .font(.title3).bold()
+            TextField("compose.namePlaceholder", text: $composer.draft.name)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 260)
+            Spacer()
+            Button("common.done") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(16)
+    }
+
+    private var savedList: some View {
+        VStack(spacing: 0) {
+            List(selection: $selection) {
+                ForEach(store.requests) { request in
+                    Text(request.displayName)
+                        .lineLimit(1)
+                        .tag(request.id)
+                        .contextMenu {
+                            Button("compose.load") { composer.load(request) }
+                            Button("common.duplicate") { duplicate(request) }
+                            Divider()
+                            Button("common.delete", role: .destructive) { pendingDelete = request }
+                        }
+                }
+            }
+            .overlay {
+                if store.requests.isEmpty {
+                    Text("compose.emptyCollection")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(16)
+                }
+            }
+            .onChange(of: selection) { _, id in
+                guard let request = store.requests.first(where: { $0.id == id }) else { return }
+                composer.load(request)
+            }
+            // ⌘⌫ on the selected saved request, with the same confirmation as the menu.
+            .background {
+                Button("") {
+                    guard let id = selection,
+                          let request = store.requests.first(where: { $0.id == id }) else { return }
+                    pendingDelete = request
+                }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+            }
+        }
+        .frame(minWidth: 190, idealWidth: 220)
+    }
+
+    private var editor: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    requestCard
+                    HeaderEditorView(headers: $composer.draft.headers)
+                    bodyCard
+                    routeCard
+                    resultPane
+                }
+                .padding(16)
+            }
+        }
+    }
+
+    private var requestCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Picker("", selection: $composer.draft.method) {
+                    ForEach(Self.methods, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                .frame(width: 110)
+                TextField("compose.urlPlaceholder", text: $composer.draft.url)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+            }
+            if let message = composer.validationMessage {
+                Text(message).font(.caption).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private var bodyCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("compose.body")
+                .font(.headline)
+            MockResponseTextView(
+                text: $composer.draft.body,
+                isEditable: true,
+                findJump: nil,
+                issue: nil
+            )
+            .frame(minHeight: 110, maxHeight: 180)
+            .cornerRadius(6)
+        }
+    }
+
+    private var routeCard: some View {
+        HStack(spacing: 14) {
+            Picker("", selection: $composer.route) {
+                Text("compose.routeDirect").tag(RequestSenderConfiguration.Route.direct)
+                Text("compose.routeProxy").tag(RequestSenderConfiguration.Route.viaProxy)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 280)
+            .help("compose.routeHelp")
+
+            Text("compose.timeout")
+                .foregroundStyle(.secondary)
+            TextField("", value: $composer.timeout, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 70)
+            Text("compose.seconds").foregroundStyle(.secondary)
+
+            Spacer()
+            if composer.isSending { ProgressView().controlSize(.small) }
+        }
+    }
+
+    @ViewBuilder
+    private var resultPane: some View {
+        if let flow = composer.resultFlow {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("compose.result").font(.headline)
+                    if composer.capturedFlowID != nil {
+                        Label("compose.captured", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.caption)
+                            .foregroundStyle(.blue)
+                    }
+                    Spacer()
+                }
+                FlowDetailView(flow: flow)
+                    .frame(height: 340)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .cornerRadius(6)
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            Button("compose.saveToCollection") {
+                saveName = composer.draft.name
+                showSavePrompt = true
+            }
+            .disabled(composer.draft.url.trimmingCharacters(in: .whitespaces).isEmpty)
+            Spacer()
+            Button("common.cancel") {
+                if composer.isSending { composer.cancelSend() }
+                dismiss()
+            }
+            .keyboardShortcut(.cancelAction)
+            Button {
+                composer.send()
+            } label: {
+                Label("compose.send", systemImage: "paperplane.fill")
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(composer.isSending || composer.draft.url.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .padding(16)
+    }
+
+    private func duplicate(_ request: ComposeRequest) {
+        var copy = request
+        copy.id = UUID()
+        copy.name = request.displayName
+        store.upsert(copy)
+        selection = copy.id
+    }
+
+    private static let methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+}

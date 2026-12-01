@@ -414,10 +414,16 @@ final class AppModel: ObservableObject {
     /// The Diff window, with the flow the table handed over as its left side.
     @Published var showDiffWindow = false
     @Published var diffSeed: Flow?
+    /// The Compose window, optionally seeded from a capture.
+    @Published var showComposeWindow = false
+    @Published var composeSeed: Flow?
 
     let flowStore = FlowStore()
     /// Point the store at `Application Support` so the rule lists survive a restart.
     let ruleStore = RuleStore(persistenceURL: RuleStore.defaultPersistenceURL)
+    /// Saved compose requests. Plain state, read and written directly by both front
+    /// ends, so a CLI write is visible here without an IPC operation.
+    let composeStore = ComposeStore(persistenceURL: ComposeStore.defaultPersistenceURL)
     /// Pinned and saved sidebar entries, also kept under `Application Support` so the
     /// collections survive a restart.
     let sidebarMarks = SidebarMarks(
@@ -817,6 +823,12 @@ final class AppModel: ObservableObject {
     func compareFlow(_ flow: Flow) {
         diffSeed = flow
         showDiffWindow = true
+    }
+
+    /// Open Compose seeded from a capture: replay with an edit.
+    func composeFlow(_ flow: Flow) {
+        composeSeed = flow
+        showComposeWindow = true
     }
 
     /// Export `flows` as an HTTP Archive, the format browser devtools, Charles,
