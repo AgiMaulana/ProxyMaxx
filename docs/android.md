@@ -7,21 +7,24 @@ Two things are needed to capture an Android device or emulator:
 2. **Trust the certificate.** Without it, HTTPS is carried but cannot be decrypted — every
    TLS handshake fails instead.
 
-ProxyMaxx automates both from **Android → Install Certificate on Android…**.
+ProxyMaxx automates both from **ProxyMaxx → Install on Android…**.
 
 ## The emulator guide
 
-**Android → Open Android Emulator Guide** (or the Android button in the toolbar) opens a window
-that picks a connected device, shows the proxy address it will use, and runs the installer.
+**ProxyMaxx → Open Android Emulator Guide** (or the Android button in the window's toolbar)
+opens a window that picks a connected device, shows the proxy address it will use, and runs the
+installer.
 
-`Advanced Mode` chooses the route:
+**Step 2, "How to get root access"**, offers three routes in a segmented control:
 
 | Mode | What it does |
 |---|---|
 | **Automatic** | `adb root` on a Google APIs image; on a Google Play AVD it offers the bundled Magisk route instead. |
-| **Google APIs (adb root)** | Only the `adb root` path. Nothing is patched; an unrootable AVD is reported rather than modified. |
-| **Manual command** | Touches nothing. Shows the exact command to run yourself. |
-| **Revert all changes** | Clears the proxy, removes the tunnel app, and returns a Magisk AVD to a stock boot. |
+| **adb root** | Only the `adb root` path. Nothing is patched; an unrootable AVD is reported rather than modified. |
+| **Manual** | Touches nothing. Shows the exact command to run yourself. |
+
+**Revert all changes** is a separate button beside **Install certificate & proxy**, not a mode:
+it clears the proxy, removes the tunnel app, and returns a Magisk AVD to a stock boot.
 
 The proxy address is `10.0.2.2:<HTTP port>` for an emulator — that is how an AVD reaches its
 host — and this Mac's LAN address for a real device. The SOCKS5 port is passed to the tunnel
@@ -76,14 +79,14 @@ only accepts the system store, so it is not a substitute.
 
 ## Physical devices
 
-**Android → Open Android Device Guide** covers the manual steps: set the Wi-Fi proxy to this
+**ProxyMaxx → Open Android Device Guide** covers the manual steps: set the Wi-Fi proxy to this
 Mac's LAN address and port, then install the exported CA. The installer puts the certificate in
 the **system** trust store, so an app that ships its own network-security configuration trusts
 it. An app that pins a specific certificate still refuses the intercepted leaf, and that kind of
 pinning cannot be worked around by installing a CA.
 
 The certificate install is a real change to a real device, and the user-store copy persists
-across reboots until Revert removes it, so real devices are only processed when **Also process
+across reboots until Revert removes it, so real devices are only processed when **Also set up
 attached physical devices** is ticked.
 
 ## The tunnel app
@@ -105,16 +108,27 @@ proxy steps still work and you install the tunnel yourself.
 
 ## Running it from the command line
 
-For scripted or headless use, the same paths are reachable as flags:
+For scripted or headless use, drive the installer through `proxymaxx-cli`. It runs the same
+bundled script with the same arguments as the guide, so a device prepared here looks identical
+to one prepared in the window:
 
 ```sh
-.build/debug/ProxyMaxxApp --autostart --port 9090 --android-install --android-serial emulator-5554
-.build/debug/ProxyMaxxApp --autostart --android-install --android-no-magisk
-.build/debug/ProxyMaxxApp --autostart --android-revert
+# The tunnel reaches the proxy over SOCKS5, so give the engine a SOCKS listener first.
+proxymaxx-cli serve --detach --socks-port 8989
+
+# Prepare an emulator (first one, or the serial you name).
+proxymaxx-cli android prepare --serial emulator-5554 --mode auto
+proxymaxx-cli android prepare --no-magisk
+
+# Undo: clear the proxy, remove the certificate and tunnel, restore a Magisk AVD.
+proxymaxx-cli android revert --serial emulator-5554
 ```
 
-Output goes to stderr with an `[cli]` prefix, and the full installer log is written to
-`~/Library/Application Support/ProxyMaxx/android/run.log`.
+Run it from the app bundle (`/Applications/ProxyMaxx.app/Contents/Resources/proxymaxx-cli`) or
+bare `proxymaxx-cli` once it is on `PATH` (`proxymaxx-cli export`). `--mode manual` prints the
+exact installer command and touches nothing, and `android devices` lists what `prepare` can
+target. Output goes to stderr with a `[proxymaxx-cli]` prefix, and the full installer log is
+written to `~/Library/Application Support/ProxyMaxx/android/run.log`.
 
 ## Using UI automation tools with the tunnel up
 
