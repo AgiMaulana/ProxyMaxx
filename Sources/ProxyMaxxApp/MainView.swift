@@ -71,6 +71,9 @@ struct MainView: View {
         .sheet(isPresented: $model.showMapRemoteWindow) {
             MapRemoteView(rules: model.ruleStore) { model.applyRules() }
         }
+        .sheet(isPresented: $model.showDiffWindow) {
+            DiffView(flows: flows, seed: model.diffSeed)
+        }
         .sheet(isPresented: $model.showCertificateSheet) {
             CertificatesView().environmentObject(model)
         }
@@ -452,6 +455,7 @@ struct MainView: View {
             Button { model.showMapLocalWindow = true } label: { Label("common.mapLocal", systemImage: "doc.badge.gearshape") }
             Button { model.showMapRemoteWindow = true } label: { Label("common.mapRemote", systemImage: "arrow.triangle.swap") }
             Button { model.showBlockListWindow = true } label: { Label("common.blockList", systemImage: "hand.raised") }
+            Button { model.showDiffWindow = true } label: { Label("common.diff", systemImage: "square.split.2x1") }
             Button { model.showCertificateSheet = true } label: { Label("common.certificates", systemImage: "checkmark.seal") }
             Button {
                 model.refreshAndroidDevices()
@@ -644,6 +648,7 @@ struct MainView: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(flow.url, forType: .string)
                 }
+                Button("diff.compareWith") { model.compareFlow(flow) }
                 Menu("main.export") {
                     Button("main.exportCurl") {
                         NSPasteboard.general.clearContents()

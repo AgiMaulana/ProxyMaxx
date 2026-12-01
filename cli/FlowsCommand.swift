@@ -9,6 +9,9 @@ import SystemKit
 /// often as it likes without restarting anything.
 enum FlowsCommand {
     static func run(_ arguments: Arguments) async throws {
+        if arguments.positional.first == "diff" {
+            return try await DiffCommand.run(arguments.after("diff"))
+        }
         let url = sessionLogURL(arguments)
         let mode = arguments.value("flow-mode") ?? "summary"
         guard mode == "summary" || mode == "full" else {

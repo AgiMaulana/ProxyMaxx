@@ -1,5 +1,12 @@
 import Foundation
 
+/// How a body payload is rendered for display.
+public enum BodyRenderMode: String, Sendable, CaseIterable {
+    case pretty
+    case raw
+    case hex
+}
+
 /// Presentation helpers for request/response bodies.
 public enum BodyFormatting {
     /// Decode body bytes to text using the declared charset, falling back to UTF-8.
@@ -93,5 +100,30 @@ public enum BodyFormatting {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .binary
         return formatter.string(fromByteCount: Int64(count))
+    }
+
+    /// The body string exactly as the inspector shows it, truncation included.
+    ///
+    /// Shared by the flow inspector and the diff view, so a comparison shows the same
+    /// text a reader sees when inspecting either side.
+    public static func rendered(data: Data, contentType: MIMEType?, mode: BodyRenderMode, limit: Int) -> String {
+        let activeData = data.count > limit ? data.prefix(limit) : data
+        switch mode {
+        case .hex:
+            return hexDump(activeData)
+        case .raw:
+            return text(from: activeData, contentType: contentType) ?? ""
+        case .pretty:
+            if contentType?.isJSON == true || isValidJSON(activeData) {
+                return prettyJSON(activeData) ?? (text(from: activeData, contentType: contentType) ?? "")
+            }
+            if contentType?.isForm == true {
+                let pairs = formPairs(activeData)
+                if !pairs.isEmpty {
+                    return pairs.map { "\($0.name) = \($0.value)" }.joined(separator: "\n")
+                }
+            }
+            return text(from: activeData, contentType: contentType) ?? hexDump(activeData)
+        }
     }
 }
