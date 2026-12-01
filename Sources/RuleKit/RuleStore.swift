@@ -20,6 +20,11 @@ public final class RuleStore: ObservableObject {
     @Published public var allowListRules: [BlockRule] = []
     @Published public var isAllowListEnabled: Bool = true
 
+    /// Map Remote rules, in the order they are evaluated. A match sends the request to
+    /// the rule's destination instead of its own origin.
+    @Published public var mapRemoteRules: [MapRemoteRule] = []
+    @Published public var isMapRemoteEnabled: Bool = true
+
     public let bundleStorageDirectory: URL
 
     /// Where the rules are saved on disk; `nil` keeps the store in memory only, which is
@@ -86,6 +91,8 @@ public final class RuleStore: ObservableObject {
         blockListRules = state.blockListRules
         isAllowListEnabled = state.isAllowListEnabled
         allowListRules = state.allowListRules
+        isMapRemoteEnabled = state.isMapRemoteEnabled
+        mapRemoteRules = state.mapRemoteRules
     }
 
     private func save() {
@@ -126,7 +133,9 @@ public final class RuleStore: ObservableObject {
             isBlockListEnabled: isBlockListEnabled,
             blockListRules: blockListRules,
             isAllowListEnabled: isAllowListEnabled,
-            allowListRules: allowListRules
+            allowListRules: allowListRules,
+            isMapRemoteEnabled: isMapRemoteEnabled,
+            mapRemoteRules: mapRemoteRules
         )
     }
 
@@ -296,6 +305,60 @@ public final class RuleStore: ObservableObject {
         case .block: blockListRules = rules
         case .allow: allowListRules = rules
         }
+    }
+
+    // MARK: - Map Remote
+
+    /// The rules the proxy should apply right now, in evaluation order.
+    public var effectiveMapRemoteRules: [MapRemoteRule] {
+        isMapRemoteEnabled ? mapRemoteRules : []
+    }
+
+    public func addMapRemoteRule(_ rule: MapRemoteRule) {
+        mapRemoteRules.append(rule)
+    }
+
+    public func updateMapRemoteRule(_ rule: MapRemoteRule) {
+        guard let index = mapRemoteRules.firstIndex(where: { $0.id == rule.id }) else { return }
+        mapRemoteRules[index] = rule
+    }
+
+    public func removeMapRemoteRules(ids: Set<UUID>) {
+        mapRemoteRules.removeAll { ids.contains($0.id) }
+    }
+
+    public func clearMapRemoteRules() {
+        mapRemoteRules.removeAll()
+    }
+
+    public func setMapRemoteRule(id: UUID, enabled: Bool) {
+        guard let index = mapRemoteRules.firstIndex(where: { $0.id == id }) else { return }
+        mapRemoteRules[index].isEnabled = enabled
+    }
+
+    public func duplicateMapRemoteRule(id: UUID) {
+        guard let index = mapRemoteRules.firstIndex(where: { $0.id == id }) else { return }
+        var copy = mapRemoteRules[index]
+        copy.id = UUID()
+        copy.name = copy.name.isEmpty ? "" : "\(copy.name) copy"
+        mapRemoteRules.insert(copy, at: index + 1)
+    }
+
+    /// Reorder the list, since rule order decides which rule wins.
+    public func moveMapRemoteRules(from offsets: IndexSet, to destination: Int) {
+        let moved = offsets.sorted().map { mapRemoteRules[$0] }
+        var remaining = mapRemoteRules
+        for index in offsets.sorted(by: >) { remaining.remove(at: index) }
+        let insertAt = max(0, min(destination - offsets.filter { $0 < destination }.count, remaining.count))
+        remaining.insert(contentsOf: moved, at: insertAt)
+        mapRemoteRules = remaining
+    }
+
+    public func moveMapRemoteRule(id: UUID, by offset: Int) {
+        guard let index = mapRemoteRules.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard mapRemoteRules.indices.contains(target) else { return }
+        mapRemoteRules.swapAt(index, target)
     }
 
     // MARK: - Bundles

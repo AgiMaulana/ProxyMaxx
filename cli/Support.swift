@@ -390,6 +390,60 @@ enum BlockRuleJSON {
     }
 }
 
+/// Convert a `MapRemoteRule` into the flat JSON object the `rules map-remote` commands
+/// read and write.
+///
+/// Field names follow `MapLocalJSON` where the concepts line up (`enabled`, `method`,
+/// `url`, `match`, `include_subpaths`), so an agent that learnt one tool already knows the
+/// shape of the other. `scheme`, `host`, `port` and `path` exist only on Map Remote and
+/// describe the origin a match is sent to.
+enum MapRemoteJSON {
+    static func object(_ rule: MapRemoteRule) -> [String: Any] {
+        [
+            "id": rule.id.uuidString,
+            "name": rule.name,
+            "enabled": rule.isEnabled,
+            "method": rule.method.displayName,
+            "url": rule.url,
+            "match": rule.matchStyle.rawValue,
+            "include_subpaths": rule.includePath,
+            "scheme": rule.destination.scheme,
+            "host": rule.destination.host,
+            "port": rule.destination.port,
+            "path": rule.destination.path ?? "",
+            "preserve_host": rule.keepsOriginalHost,
+        ]
+    }
+
+    /// Apply the changed fields of a JSON object onto a rule. Unknown keys are ignored.
+    static func apply(_ object: [String: Any], to rule: inout MapRemoteRule) throws {
+        if let name = object["name"] as? String { rule.name = name }
+        if let enabled = object["enabled"] as? Bool { rule.isEnabled = enabled }
+        if let method = object["method"] as? String { rule.method = MethodMatch(method) }
+        if let url = object["url"] as? String { rule.url = url }
+        if let match = object["match"] as? String {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be one of contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
+        if let preserve = object["preserve_host"] as? Bool { rule.keepsOriginalHost = preserve }
+
+        var destination = rule.destination
+        var touched = false
+        if let scheme = object["scheme"] as? String { destination.scheme = MapRemoteDestination.normalizeScheme(scheme); touched = true }
+        if let host = object["host"] as? String { destination.host = host; touched = true }
+        if let port = object["port"] as? Int { destination.port = port; touched = true }
+        if let path = object["path"] as? String {
+            let trimmed = path.trimmingCharacters(in: .whitespaces)
+            destination.path = trimmed.isEmpty ? nil : trimmed
+            touched = true
+        }
+        if touched { rule.destination = destination }
+    }
+}
+
 /// Parse a `--flag` value as a boolean. A bare `--flag` (empty value) reads as true,
 /// matching how the app treats an `--enabled` switch with no argument.
 func boolValue(_ arguments: Arguments, _ name: String) throws -> Bool? {

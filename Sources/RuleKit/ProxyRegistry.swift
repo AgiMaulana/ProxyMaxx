@@ -124,6 +124,8 @@ public enum CommandIPC {
         /// `add`/`update` for the Allow/Block lists: the rule to insert or replace. Which
         /// list it belongs to is the `tool` field (`block-list` or `allow-list`).
         public let blockRule: BlockRule?
+        /// `add`/`update` for the Map Remote list: the rule to insert or replace.
+        public let mapRemoteRule: MapRemoteRule?
         /// Selector for `remove`, `enable`, `disable`; first present field wins.
         public let targetID: String?
         public let targetName: String?
@@ -149,6 +151,7 @@ public enum CommandIPC {
             op: Operation,
             rule: MapLocalRule? = nil,
             blockRule: BlockRule? = nil,
+            mapRemoteRule: MapRemoteRule? = nil,
             targetID: String? = nil,
             targetName: String? = nil,
             targetURL: String? = nil,
@@ -166,6 +169,7 @@ public enum CommandIPC {
             self.op = op
             self.rule = rule
             self.blockRule = blockRule
+            self.mapRemoteRule = mapRemoteRule
             self.targetID = targetID
             self.targetName = targetName
             self.targetURL = targetURL
@@ -191,6 +195,10 @@ public enum CommandIPC {
         public let blockRule: BlockRule?
         /// The Allow/Block list a `list` request answered for, in evaluation order.
         public let blockRules: [BlockRule]?
+        /// The Map Remote rule an `add` or `update` inserted or replaced.
+        public let mapRemoteRule: MapRemoteRule?
+        /// The Map Remote rules a `list` request answered with, in evaluation order.
+        public let mapRemoteRules: [MapRemoteRule]?
         public let applied: Int?
         public let bundles: [MapLocalBundle]?
         public let bundle: MapLocalBundle?
@@ -204,6 +212,8 @@ public enum CommandIPC {
             rule: MapLocalRule? = nil,
             blockRule: BlockRule? = nil,
             blockRules: [BlockRule]? = nil,
+            mapRemoteRule: MapRemoteRule? = nil,
+            mapRemoteRules: [MapRemoteRule]? = nil,
             applied: Int? = nil,
             bundles: [MapLocalBundle]? = nil,
             bundle: MapLocalBundle? = nil,
@@ -216,6 +226,8 @@ public enum CommandIPC {
             self.rule = rule
             self.blockRule = blockRule
             self.blockRules = blockRules
+            self.mapRemoteRule = mapRemoteRule
+            self.mapRemoteRules = mapRemoteRules
             self.applied = applied
             self.bundles = bundles
             self.bundle = bundle

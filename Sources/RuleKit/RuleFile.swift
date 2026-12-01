@@ -15,6 +15,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
     public var blockListRules: [BlockRule]
     public var isAllowListEnabled: Bool
     public var allowListRules: [BlockRule]
+    public var isMapRemoteEnabled: Bool
+    public var mapRemoteRules: [MapRemoteRule]
 
     public init(
         isSSLProxyingEnabled: Bool = true,
@@ -25,7 +27,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
         isBlockListEnabled: Bool = true,
         blockListRules: [BlockRule] = [],
         isAllowListEnabled: Bool = true,
-        allowListRules: [BlockRule] = []
+        allowListRules: [BlockRule] = [],
+        isMapRemoteEnabled: Bool = true,
+        mapRemoteRules: [MapRemoteRule] = []
     ) {
         self.isSSLProxyingEnabled = isSSLProxyingEnabled
         self.sslProxyingPolicy = sslProxyingPolicy
@@ -36,6 +40,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         self.blockListRules = blockListRules
         self.isAllowListEnabled = isAllowListEnabled
         self.allowListRules = allowListRules
+        self.isMapRemoteEnabled = isMapRemoteEnabled
+        self.mapRemoteRules = mapRemoteRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -48,6 +54,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         case blockListRules
         case isAllowListEnabled
         case allowListRules
+        case isMapRemoteEnabled
+        case mapRemoteRules
     }
 
     /// Existing ordinary rules survive upgrades; imported ownership is optional.
@@ -66,6 +74,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         blockListRules = try container.decodeIfPresent([BlockRule].self, forKey: .blockListRules) ?? []
         isAllowListEnabled = try container.decodeIfPresent(Bool.self, forKey: .isAllowListEnabled) ?? true
         allowListRules = try container.decodeIfPresent([BlockRule].self, forKey: .allowListRules) ?? []
+        isMapRemoteEnabled = try container.decodeIfPresent(Bool.self, forKey: .isMapRemoteEnabled) ?? true
+        mapRemoteRules = try container.decodeIfPresent([MapRemoteRule].self, forKey: .mapRemoteRules) ?? []
     }
 
     /// Read a rule file, falling back to defaults when it is missing or corrupt.

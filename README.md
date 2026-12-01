@@ -45,7 +45,7 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 | macOS only | Yes | No | No | Yes | No |
 | WebSocket inspection | Yes | Yes | Yes | Yes | Yes |
 | Map Local | Yes | Pro | Yes | Yes | Addon |
-| Map Remote | Planned | Pro | Yes | Yes | Addon |
+| Map Remote | Yes | Pro | Yes | Yes | Addon |
 | Breakpoints | Planned | Yes | Yes | Yes | Yes |
 | Mock responses | Yes (Local Override) | Pro | Yes | Yes | Addon |
 | Allow/Block list | Yes | Pro | Yes | Yes | Addon |
@@ -207,6 +207,29 @@ is how an exception is carved out of a broad block.
 - Managed in the **Block List** window (⇧⌘B) or headless with `proxymaxx-cli rules
   block-list` and `rules allow-list`.
 
+### Map Remote
+
+Send a matched request to another origin instead of the address its URL names — point a
+production API at a local build, or a staging host, without touching the client.
+
+- Rules match the same way as Map Local — Contains, Match Wildcard, Match Regex
+  (full-match) or Exact, optionally filtered by method — and are evaluated top to bottom
+  with the first match winning.
+- A destination carries its own scheme, host and port. The request's path and query are
+  kept unless the rule names a path, so the common case — send this host's traffic to
+  `127.0.0.1:3000` — leaves the endpoint the app called intact.
+- **Keep the original Host header** when the destination routes on virtual hosts: the
+  request still goes to the destination, but the origin sees the `Host` the client asked
+  for instead of the destination's authority.
+- Precedence is **Map Local → Map Remote → Allow → Block → forward**, so a mocked URL
+  keeps winning, and a remap happens before a block written against the original URL.
+- The captured flow keeps the URL the client asked for and names the rule and the origin
+  it was sent to, so the inspector says *why* a response came from somewhere else.
+- Works on HTTP/1.1 and on decoded HTTP/2 tunnels: a remapped h2 stream is given its own
+  upstream dial while its neighbours on the same connection still reach the origin.
+- Managed in the **Map Remote** window (⇧⌘M) or headless with `proxymaxx-cli rules
+  map-remote`.
+
 ### Certificates and system proxy
 
 - One-click certificate install into the user trust domain, and CA export.
@@ -254,7 +277,7 @@ is how an exception is carved out of a broad block.
 
 ## Roadmap
 
-Not yet implemented, planned in order: Map Remote, Breakpoint, Scripting (JavaScriptCore),
+Not yet implemented, planned in order: Breakpoint, Scripting (JavaScriptCore),
 DNS Spoofing, Network Throttling, Reverse Proxy, External/SOCKS proxy,
 Compose, Diff, GraphQL/Protobuf, MCP server.
 
@@ -471,7 +494,8 @@ Sources/
   FlowKit       Flow and HTTP models, MIME parsing, body formatting, FlowStore
   ClientKit     Per-connection process attribution, app identity and icon lookup
   CertKit       Root CA and per-host leaf generation, caching, on-disk storage
-  RuleKit       Wildcard matching, MatchingRule, SSLProxyingPolicy, Map Local rules, RuleStore
+  RuleKit       Wildcard matching, MatchingRule, SSLProxyingPolicy, Map Local and Map Remote
+                rules, Allow/Block rules, RuleStore
   ProxyKit      NIO proxy engine: CONNECT, TLS MITM, opaque relay, HTTP/2 decode, flow recording
   SystemKit     networksetup system proxy, certificate trust, the browser bridge
   CodeGenKit    request code generation (Copy as cURL)
