@@ -641,6 +641,15 @@ struct MainView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(flow.curlCommand, forType: .string)
                     }
+                    Button("main.exportHAR") {
+                        model.exportHAR([flow])
+                    }
+                    Divider()
+                    Button {
+                        model.exportHAR(flows)
+                    } label: {
+                        Text(L10n.format("main.exportAllHAR", flows.count))
+                    }
                 }
             } else {
                 Text("main.noFlowSelected")

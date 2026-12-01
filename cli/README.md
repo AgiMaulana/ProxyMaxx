@@ -90,7 +90,7 @@ proxymaxx-cli stop   [--force]
 proxymaxx-cli flows  [--filter TEXT] [--method M] [--errors-only] [--host H] [--app A]
                      [--pinned] [--saved] [--since 30s|5m|2h|1d] [--limit N]
                      [--flow-mode summary|full] [--out PATH] [--follow] [--text]
-                     [--fail-on-match]
+                     [--fail-on-match] [--format har [--output PATH]]
 proxymaxx-cli status
 proxymaxx-cli version [--short] [--json]
 proxymaxx-cli proxy on | off | status
@@ -150,6 +150,23 @@ is printed from its latest snapshot. The filter flags map one-to-one onto the ap
 `--host`, `--app`, `--pinned` and `--saved` all describe one sidebar choice, so at most one
 may be given. `--since` takes a duration or seconds; `--limit` keeps the newest N flows, and
 with `--follow` it stops after N flows.
+
+`--format har` writes the selected flows as one HTTP Archive (HAR 1.2) instead of NDJSON, to
+stdout by default or to `--output PATH`. The same filter flags apply, so a capture can be
+narrowed to one host or one app before it is exported. It is a document rather than a stream,
+so it cannot be combined with `--follow` or `--text`.
+
+```sh
+proxymaxx-cli flows --host api.example.com --format har --output api.har
+```
+
+Bodies are written decoded, with `Content-Encoding`, `Transfer-Encoding` and `Content-Length`
+dropped from the copied headers when the body was inflated — the same shape `rule import-har`
+expects — so an exported archive imports back as the equivalent Map Local rules. A body that
+is not valid UTF-8 is base64-encoded and marked `encoding: "base64"`; a body a flow lost to the
+capture cap, a Map Local response and an open h2 connection number are called out in the
+entry's `comment` rather than dropped silently. Timings use HAR's `-1` for a phase the proxy
+did not observe.
 
 Both front-ends attribute each connection to the local process that opened it, so every flow
 carries the app that made the request. `clientApp` in the NDJSON line is that app's display

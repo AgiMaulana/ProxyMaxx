@@ -109,7 +109,7 @@ enum Help {
       proxymaxx-cli flows  [--filter TEXT] [--method M] [--http2] [--errors-only] [--host H]
                            [--app A] [--connection N] [--pinned] [--saved] [--since 30s|5m|2h|1d]
                            [--limit N] [--flow-mode summary|full] [--out PATH] [--follow] [--text]
-                           [--fail-on-match]
+                           [--fail-on-match] [--format har [--output PATH]]
                            Print captured flows from the session log, narrowed exactly
                            like the app's filter bar. --http2 keeps only the flows that
                            spoke HTTP/2 — intercepted tunnels, the direct client leg,
@@ -121,7 +121,11 @@ enum Help {
                            engine runs it skips what the session already captured. One
                            NDJSON object per line, the same shape `serve` streams;
                            --text prints one line per flow. --fail-on-match exits 4
-                           after printing when any flow matched.
+                           after printing when any flow matched. --format har writes
+                           the selected flows as one HTTP Archive instead: to stdout
+                           by default, or to --output PATH. The same filters apply,
+                           so an archive can hold one host or one app. It cannot be
+                           combined with --follow or --text.
       proxymaxx-cli status                 Print owner/pid/ports of the running proxy.
       proxymaxx-cli version [--short] [--json]
                            Print the installed version of ProxyMaxx. --short prints

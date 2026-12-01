@@ -52,7 +52,7 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 | Android emulator setup | One click | One click | Manual | Manual | Manual |
 | Android CA injection | One click | Pro | No | Manual | No |
 | Frida unpinning | No | Pro | No | Yes | Addon |
-| HAR import/export | Planned | Pro | Yes | Yes | Yes |
+| HAR import/export | Yes | Pro | Yes | Yes | Yes |
 | Headless CLI | Yes | No | No | Yes | Yes |
 | Open source | Yes | Yes | No | No | Yes |
 
@@ -118,6 +118,11 @@ There is no Mac App Store build.
   response headers, pretty, raw and hex bodies, JSON and form formatting, image preview,
   timings, decryption state.
 - **Copy as cURL** for any request, from the inspector or the table's context menu.
+- **HAR export**: save one flow or everything the current filters show as an HTTP Archive
+  (HAR 1.2), from the table's **Export → HAR** menu, or headless with
+  `proxymaxx-cli flows --format har --output capture.har`. Bodies are written decoded and
+  binary bodies base64, so the file opens in browser devtools, Charles, Proxyman or
+  mitmproxy — and `rule import-har` turns the same archive back into Map Local rules.
 - SSL Proxying list with include and exclude wildcards.
 
 ### Client attribution
@@ -230,7 +235,7 @@ Invalid packages and duplicate identities are rejected before configuration chan
 
 Not yet implemented, planned in order: Map Remote, Breakpoint, Scripting (JavaScriptCore),
 Allow/Block list, DNS Spoofing, Network Throttling, Reverse Proxy, External/SOCKS proxy,
-Compose, Diff, GraphQL/Protobuf, HAR import/export, MCP server.
+Compose, Diff, GraphQL/Protobuf, MCP server.
 
 ## Quick start
 

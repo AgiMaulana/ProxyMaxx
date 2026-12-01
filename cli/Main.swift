@@ -73,7 +73,7 @@ struct ProxyMaxxCLI {
             case "activate", "unlink":
                 ToolCommand.unsupported(command, reason: "ProxyMaxx has no licence key, so there is nothing to activate or unlink.")
             case "export-log":
-                ToolCommand.unsupported("export-log", reason: "This build does not persist a session to export; `proxymaxx-cli serve` streams flows as NDJSON on stdout.")
+                ToolCommand.unsupported("export-log", reason: "Use `proxymaxx-cli flows --format har --output capture.har`, which exports the session the engine recorded.")
             case "custom-cert":
                 ToolCommand.unsupported("custom-cert", reason: "This build trusts its own generated root CA; use `proxymaxx-cli cert` to install, export or remove it.")
             case "map-remote", "scripting", "block-list", "allow-list", "reverse-proxy",
