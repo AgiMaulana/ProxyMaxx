@@ -11,19 +11,31 @@ public struct RuleFile: Codable, Equatable, Sendable {
     public var isMapLocalEnabled: Bool
     public var mapLocalRules: [MapLocalRule]
     public var mapLocalBundles: [MapLocalBundle]
+    public var isBlockListEnabled: Bool
+    public var blockListRules: [BlockRule]
+    public var isAllowListEnabled: Bool
+    public var allowListRules: [BlockRule]
 
     public init(
         isSSLProxyingEnabled: Bool = true,
         sslProxyingPolicy: SSLProxyingPolicy = .decryptAll,
         isMapLocalEnabled: Bool = true,
         mapLocalRules: [MapLocalRule] = [],
-        mapLocalBundles: [MapLocalBundle] = []
+        mapLocalBundles: [MapLocalBundle] = [],
+        isBlockListEnabled: Bool = true,
+        blockListRules: [BlockRule] = [],
+        isAllowListEnabled: Bool = true,
+        allowListRules: [BlockRule] = []
     ) {
         self.isSSLProxyingEnabled = isSSLProxyingEnabled
         self.sslProxyingPolicy = sslProxyingPolicy
         self.isMapLocalEnabled = isMapLocalEnabled
         self.mapLocalRules = mapLocalRules
         self.mapLocalBundles = mapLocalBundles
+        self.isBlockListEnabled = isBlockListEnabled
+        self.blockListRules = blockListRules
+        self.isAllowListEnabled = isAllowListEnabled
+        self.allowListRules = allowListRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -32,9 +44,17 @@ public struct RuleFile: Codable, Equatable, Sendable {
         case isMapLocalEnabled
         case mapLocalRules
         case mapLocalBundles
+        case isBlockListEnabled
+        case blockListRules
+        case isAllowListEnabled
+        case allowListRules
     }
 
     /// Existing ordinary rules survive upgrades; imported ownership is optional.
+    ///
+    /// Every field added after the first release is `decodeIfPresent` with a default. A
+    /// required key would make a build that predates the field fail to decode the whole
+    /// file, and `load` would fall back to defaults — losing every rule the user had.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         isSSLProxyingEnabled = try container.decode(Bool.self, forKey: .isSSLProxyingEnabled)
@@ -42,6 +62,10 @@ public struct RuleFile: Codable, Equatable, Sendable {
         isMapLocalEnabled = try container.decode(Bool.self, forKey: .isMapLocalEnabled)
         mapLocalRules = try container.decode([MapLocalRule].self, forKey: .mapLocalRules)
         mapLocalBundles = try container.decodeIfPresent([MapLocalBundle].self, forKey: .mapLocalBundles) ?? []
+        isBlockListEnabled = try container.decodeIfPresent(Bool.self, forKey: .isBlockListEnabled) ?? true
+        blockListRules = try container.decodeIfPresent([BlockRule].self, forKey: .blockListRules) ?? []
+        isAllowListEnabled = try container.decodeIfPresent(Bool.self, forKey: .isAllowListEnabled) ?? true
+        allowListRules = try container.decodeIfPresent([BlockRule].self, forKey: .allowListRules) ?? []
     }
 
     /// Read a rule file, falling back to defaults when it is missing or corrupt.

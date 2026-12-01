@@ -460,7 +460,14 @@ final class HTTP2Phase5Tests: XCTestCase {
             configuration: ProxyConfiguration(),
             clientApp: nil,
             clientAddress: nil,
-            localResolution: { request in MapLocalResponder.resolve(request: request, rules: [rule]) },
+            resolution: { request in
+                MapLocalResponder.resolve(request: request, rules: [rule]).map { outcome in
+                    switch outcome {
+                    case .served(let resolution): return .served(resolution)
+                    case .unusable(let ruleName, let reason): return .unusable(ruleName: ruleName, reason: reason)
+                    }
+                }
+            },
             onEmit: { _ in }
         )
         let clientChannel = EmbeddedChannel()
@@ -481,6 +488,47 @@ final class HTTP2Phase5Tests: XCTestCase {
 
         let rst = HTTP2Frame(streamID: HTTP2StreamID(1), payload: .rstStream(.cancel))
         XCTAssertFalse(capture.shouldRelayClientFrame(rst), "a late reset for a locally served stream stays on this side")
+    }
+
+    /// The decode relay refuses a blocked stream the same way it answers a mapped one:
+    /// the response goes onto the client leg, the stream is evicted, and a late reset for
+    /// it stays on this side so the origin — which never saw the request — is untouched.
+    func testDecodeRelayBlocksWithoutContactingTheOrigin() throws {
+        let rule = BlockRule(name: "relay-block", url: "/blocked", matchStyle: .contains, includePath: true)
+        let capture = HTTP2StreamCapture(
+            target: ("example.com", 443),
+            configuration: ProxyConfiguration(),
+            clientApp: nil,
+            clientAddress: nil,
+            resolution: { request in
+                BlockResponder.resolve(request: request, allow: [], block: [rule]).map { .blocked($0) }
+            },
+            onEmit: { _ in }
+        )
+        let clientChannel = EmbeddedChannel()
+        capture.bindClientWriter(channel: clientChannel)
+        defer { _ = try? clientChannel.finish() }
+
+        capture.observeClientFrame(Self.headersFrame(
+            streamID: 1,
+            fields: [(":method", "GET"), (":scheme", "https"), (":authority", "example.com"), (":path", "/blocked")],
+            endStream: true
+        ))
+        clientChannel.embeddedEventLoop.run()
+
+        let head = try XCTUnwrap(
+            try clientChannel.readOutbound(as: HTTP2Frame.self),
+            "the refusal was written onto the client leg"
+        )
+        guard case .headers(let headers) = head.payload else {
+            return XCTFail("expected a HEADERS frame, got \(head.payload)")
+        }
+        XCTAssertEqual(headers.headers[":status"].first, "403")
+
+        // The request never crossed to the origin, live or after eviction.
+        XCTAssertEqual(capture.trackedStreamCount, 0, "the blocked stream is evicted after recording")
+        let rst = HTTP2Frame(streamID: HTTP2StreamID(1), payload: .rstStream(.cancel))
+        XCTAssertFalse(capture.shouldRelayClientFrame(rst), "a late reset for a blocked stream stays on this side")
     }
 
     // MARK: - Tunneled h2 client

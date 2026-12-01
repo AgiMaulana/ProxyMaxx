@@ -127,6 +127,10 @@ public struct MapLocalRule: Identifiable, Codable, Hashable, Sendable {
         return trimmed.isEmpty ? url : trimmed
     }
 
+    /// This rule's matching fields, in the shape the shared matcher takes.
+    public var matchSpec: RequestMatchSpec {
+        RequestMatchSpec(method: method, url: url, matchStyle: matchStyle, includePath: includePath)
+    }
 }
 
 
@@ -187,22 +191,45 @@ public enum MapLocalDelay: Double, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Decides whether a Map Local rule applies to a request.
+/// The parts of a rule that decide whether it applies to a request.
+///
+/// Map Local and the Allow/Block lists match the same way, so the comparison lives here
+/// once and both rule types hand it this view of themselves.
+public struct RequestMatchSpec: Hashable, Sendable {
+    public var method: MethodMatch
+    public var url: String
+    public var matchStyle: URLMatchStyle
+    public var includePath: Bool
+
+    public init(method: MethodMatch, url: String, matchStyle: URLMatchStyle, includePath: Bool) {
+        self.method = method
+        self.url = url
+        self.matchStyle = matchStyle
+        self.includePath = includePath
+    }
+}
+
+/// Decides whether a rule applies to a request.
 ///
 /// Pure comparison; reading the mapped file happens later, in `MapLocalResponder`.
 public enum MapLocalMatcher {
     public static func matches(_ rule: MapLocalRule, request: HTTPRequest) -> Bool {
-        guard rule.isEnabled, rule.method.matches(request.method) else { return false }
+        rule.isEnabled && matches(rule.matchSpec, request: request)
+    }
+
+    /// Whether a rule whose enabled state has already been checked applies to `request`.
+    public static func matches(_ spec: RequestMatchSpec, request: HTTPRequest) -> Bool {
+        guard spec.method.matches(request.method) else { return false }
         // A regex keeps its case: `\S`, `\D`, `\W` and `\B` mean the opposite of their
         // lowercase forms, so folding the pattern would silently change what it matches.
         // Regex matching is already case-insensitive, so literals are unaffected.
-        let pattern = normalize(rule.url, preservingCase: rule.matchStyle == .regex)
+        let pattern = normalize(spec.url, preservingCase: spec.matchStyle == .regex)
         // An empty pattern would otherwise match the whole world; a rule with nothing
         // written in it is treated as inactive rather than as a catch-all.
         guard !pattern.isEmpty else { return false }
-        guard let target = matchTarget(rule, request: request) else { return false }
+        guard let target = matchTarget(spec, request: request) else { return false }
 
-        switch rule.matchStyle {
+        switch spec.matchStyle {
         case .contains:
             return target.lowercased().contains(pattern)
         case .wildcard:
@@ -236,10 +263,10 @@ public enum MapLocalMatcher {
     }
 
     /// The text a pattern is compared against: `host[:port]`, plus the path when asked.
-    static func matchTarget(_ rule: MapLocalRule, request: HTTPRequest) -> String? {
+    static func matchTarget(_ spec: RequestMatchSpec, request: HTTPRequest) -> String? {
         let isDefaultPort = (request.isHTTPS && request.port == 443) || (!request.isHTTPS && request.port == 80)
         var target = isDefaultPort ? request.host.lowercased() : "\(request.host.lowercased()):\(request.port)"
-        guard rule.includePath else { return target }
+        guard spec.includePath else { return target }
         let path = request.path.hasPrefix("/") ? request.path : "/" + request.path
         target += path
         return target

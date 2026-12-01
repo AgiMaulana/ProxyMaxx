@@ -20,6 +20,9 @@ enum FlowFormat {
         var error: String?
         var mappedLocally: Bool
         var localMapSource: String?
+        /// True when a Block rule refused the request, naming it in `blockedBy`.
+        var blocked: Bool
+        var blockedBy: String?
         var durationMs: Double?
         var requestBytes: Int
         var responseBytes: Int
@@ -72,6 +75,8 @@ enum FlowFormat {
             error: flow.error,
             mappedLocally: flow.isMappedLocally,
             localMapSource: flow.localMapSource,
+            blocked: flow.isBlocked,
+            blockedBy: flow.blockedBy,
             durationMs: flow.timing.total.map { ($0 * 1000).rounded() },
             requestBytes: flow.requestBytes,
             responseBytes: flow.responseBytes,

@@ -409,6 +409,7 @@ final class AppModel: ObservableObject {
     @Published var showAndroidDeviceGuide = false
     /// The Map Local window. Held here so both the menu and the toolbar can open it.
     @Published var showMapLocalWindow = false
+    @Published var showBlockListWindow = false
 
     let flowStore = FlowStore()
     /// Point the store at `Application Support` so the rule lists survive a restart.
@@ -743,6 +744,8 @@ final class AppModel: ObservableObject {
     func applyRules() {
         engine?.sslProxyingPolicy = ruleStore.effectivePolicy
         engine?.mapLocalRules = ruleStore.effectiveMapLocalRules
+        engine?.blockListRules = ruleStore.effectiveBlockListRules
+        engine?.allowListRules = ruleStore.effectiveAllowListRules
     }
 
     func mapFlowToMapLocal(_ flow: Flow) {
@@ -1794,11 +1797,23 @@ final class AppModel: ObservableObject {
 
         switch message.op {
         case .add:
+            // A rule carried in `blockRule` belongs to whichever list `tool` names.
+            if let blockRule = message.blockRule, let list = blockList(message.tool) {
+                ruleStore.addBlockRule(blockRule, to: list)
+                return CommandIPC.Result(id: message.id, ok: true, blockRule: blockRule)
+            }
             let rule = message.rule ?? MapLocalRule(url: "")
             guard !rule.url.isEmpty else { return fail("the request carried no rule") }
             ruleStore.addMapLocalRule(rule)
             return CommandIPC.Result(id: message.id, ok: true, rule: rule)
         case .update:
+            if let blockRule = message.blockRule, let list = blockList(message.tool) {
+                guard ruleStore.blockRules(list).contains(where: { $0.id == blockRule.id }) else {
+                    return fail("no rule with id \(blockRule.id.uuidString)")
+                }
+                ruleStore.updateBlockRule(blockRule, in: list)
+                return CommandIPC.Result(id: message.id, ok: true, blockRule: blockRule)
+            }
             guard let rule = message.rule, !rule.url.isEmpty else { return fail("the request carried no rule") }
             guard ruleStore.mapLocalRules.contains(where: { $0.id == rule.id }) else {
                 return fail("no rule with id \(rule.id.uuidString)")
@@ -1806,14 +1821,30 @@ final class AppModel: ObservableObject {
             ruleStore.updateMapLocalRule(rule)
             return CommandIPC.Result(id: message.id, ok: true, rule: rule)
         case .remove:
+            if let list = blockList(message.tool) {
+                let ids = Set(matchingBlockIndices(message, in: list).map { ruleStore.blockRules(list)[$0].id })
+                guard !ids.isEmpty else { return fail("no rule matches the selector") }
+                ruleStore.removeBlockRules(ids: ids, from: list)
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
             let ids = Set(matchingIndices().map { ruleStore.mapLocalRules[$0].id })
             guard !ids.isEmpty else { return fail("no rule matches the selector") }
             ruleStore.removeMapLocalRules(ids: ids)
             return CommandIPC.Result(id: message.id, ok: true)
         case .enable, .disable:
+            let enabled = message.op == .enable
+            if let list = blockList(message.tool) {
+                let indices = matchingBlockIndices(message, in: list)
+                guard !indices.isEmpty else { return fail("no rule matches the selector") }
+                for index in indices {
+                    var rule = ruleStore.blockRules(list)[index]
+                    rule.isEnabled = enabled
+                    ruleStore.updateBlockRule(rule, in: list)
+                }
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
             let indices = matchingIndices()
             guard !indices.isEmpty else { return fail("no rule matches the selector") }
-            let enabled = message.op == .enable
             for index in indices {
                 var rule = ruleStore.mapLocalRules[index]
                 rule.isEnabled = enabled
@@ -1838,6 +1869,10 @@ final class AppModel: ObservableObject {
                 ruleStore.isMapLocalEnabled = enabled
             case "ssl-proxying":
                 ruleStore.isSSLProxyingEnabled = enabled
+            case "block-list":
+                ruleStore.isBlockListEnabled = enabled
+            case "allow-list":
+                ruleStore.isAllowListEnabled = enabled
             default:
                 return fail("this build has no tool named '\(tool)'")
             }
@@ -1901,11 +1936,36 @@ final class AppModel: ObservableObject {
                 return fail(error.localizedDescription)
             }
         case .listBundles:
+            // The CLI's `block-list`/`allow-list list` asks for its own rules through this
+            // operation, naming the list in `tool`; everything else wants Map Local.
+            if let list = blockList(message.tool) {
+                return CommandIPC.Result(id: message.id, ok: true, blockRules: ruleStore.blockRules(list))
+            }
             return CommandIPC.Result(
                 id: message.id, ok: true,
                 bundles: ruleStore.mapLocalBundles, rules: ruleStore.mapLocalRules,
                 isMapLocalEnabled: ruleStore.isMapLocalEnabled
             )
+        }
+    }
+
+    /// The Allow/Block list a `tool` names, or nil when the operation is a Map Local one.
+    private func blockList(_ tool: String?) -> RuleStore.RuleList? {
+        switch tool {
+        case "block-list": return .block
+        case "allow-list": return .allow
+        default: return nil
+        }
+    }
+
+    /// The indices of the Allow/Block rules a selector names, mirroring `matchingIndices`.
+    private func matchingBlockIndices(_ message: CommandIPC.Message, in list: RuleStore.RuleList) -> [Int] {
+        ruleStore.blockRules(list).indices.filter { index in
+            let rule = ruleStore.blockRules(list)[index]
+            if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
+            if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            if let url = message.targetURL, rule.url.caseInsensitiveCompare(url) == .orderedSame { return true }
+            return false
         }
     }
 

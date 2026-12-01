@@ -12,6 +12,11 @@ final class OriginServer {
     private let body: String
     private let contentType: String
     private let tlsContext: NIOSSLContext?
+    /// Every request the origin actually received, as `METHOD path`. A test that asserts a
+    /// blocked or mapped request never reached the origin reads this, which is the only
+    /// way to tell "refused here" from "forwarded and answered 403 upstream".
+    private let receivedLock = NSLock()
+    private var received: [String] = []
 
     init(tls: Bool, certificatePEM: String? = nil, privateKeyPEM: String? = nil, body: String, contentType: String = "application/json") throws {
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -31,11 +36,23 @@ final class OriginServer {
         }
     }
 
+    /// The requests the origin received so far, in arrival order.
+    var receivedRequests: [String] {
+        receivedLock.lock(); defer { receivedLock.unlock() }
+        return received
+    }
+
     /// Bind on an ephemeral loopback port and return it.
     func start() throws -> Int {
         let body = self.body
         let contentType = self.contentType
         let tlsContext = self.tlsContext
+        let onRequest: (String) -> Void = { [weak self] line in
+            guard let self else { return }
+            self.receivedLock.lock()
+            self.received.append(line)
+            self.receivedLock.unlock()
+        }
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
@@ -46,7 +63,7 @@ final class OriginServer {
                 return future
                     .flatMap { channel.pipeline.addHandler(HTTPResponseEncoder()) }
                     .flatMap { channel.pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder())) }
-                    .flatMap { channel.pipeline.addHandler(OriginHandler(body: body, contentType: contentType), name: "origin-handler") }
+                    .flatMap { channel.pipeline.addHandler(OriginHandler(body: body, contentType: contentType, onRequest: onRequest), name: "origin-handler") }
             }
         let channel = try bootstrap.bind(host: "127.0.0.1", port: 0).wait()
         self.channel = channel
@@ -66,14 +83,29 @@ private final class OriginHandler: ChannelInboundHandler {
 
     private let body: String
     private let contentType: String
+    private let onRequest: (String) -> Void
+    private var requestMethod: String?
+    private var requestURI: String?
 
-    init(body: String, contentType: String) {
+    init(body: String, contentType: String, onRequest: @escaping (String) -> Void) {
         self.body = body
         self.contentType = contentType
+        self.onRequest = onRequest
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        guard case .end = unwrapInboundIn(data) else { return }
+        switch unwrapInboundIn(data) {
+        case .head(let head):
+            requestMethod = head.method.rawValue
+            requestURI = head.uri
+            return
+        case .end:
+            if let method = requestMethod, let uri = requestURI {
+                onRequest("\(method) \(uri)")
+            }
+        case .body:
+            return
+        }
         var headers = NIOHTTP1.HTTPHeaders()
         headers.add(name: "Content-Type", value: contentType)
         headers.add(name: "Content-Length", value: "\(body.utf8.count)")

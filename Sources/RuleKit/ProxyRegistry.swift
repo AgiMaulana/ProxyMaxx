@@ -121,6 +121,9 @@ public enum CommandIPC {
         public let op: Operation
         /// `add`: the complete rule to insert at the end of the list.
         public let rule: MapLocalRule?
+        /// `add`/`update` for the Allow/Block lists: the rule to insert or replace. Which
+        /// list it belongs to is the `tool` field (`block-list` or `allow-list`).
+        public let blockRule: BlockRule?
         /// Selector for `remove`, `enable`, `disable`; first present field wins.
         public let targetID: String?
         public let targetName: String?
@@ -145,6 +148,7 @@ public enum CommandIPC {
         public init(
             op: Operation,
             rule: MapLocalRule? = nil,
+            blockRule: BlockRule? = nil,
             targetID: String? = nil,
             targetName: String? = nil,
             targetURL: String? = nil,
@@ -161,6 +165,7 @@ public enum CommandIPC {
             self.id = UUID().uuidString
             self.op = op
             self.rule = rule
+            self.blockRule = blockRule
             self.targetID = targetID
             self.targetName = targetName
             self.targetURL = targetURL
@@ -182,6 +187,10 @@ public enum CommandIPC {
         public let ok: Bool
         public let error: String?
         public let rule: MapLocalRule?
+        /// The Allow/Block rule an `add` or `update` inserted or replaced.
+        public let blockRule: BlockRule?
+        /// The Allow/Block list a `list` request answered for, in evaluation order.
+        public let blockRules: [BlockRule]?
         public let applied: Int?
         public let bundles: [MapLocalBundle]?
         public let bundle: MapLocalBundle?
@@ -193,6 +202,8 @@ public enum CommandIPC {
             ok: Bool,
             error: String? = nil,
             rule: MapLocalRule? = nil,
+            blockRule: BlockRule? = nil,
+            blockRules: [BlockRule]? = nil,
             applied: Int? = nil,
             bundles: [MapLocalBundle]? = nil,
             bundle: MapLocalBundle? = nil,
@@ -203,6 +214,8 @@ public enum CommandIPC {
             self.ok = ok
             self.error = error
             self.rule = rule
+            self.blockRule = blockRule
+            self.blockRules = blockRules
             self.applied = applied
             self.bundles = bundles
             self.bundle = bundle

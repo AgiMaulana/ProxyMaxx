@@ -212,6 +212,8 @@ enum ServeCommand {
     private static func apply(_ file: RuleFile, to engine: ProxyEngine) {
         engine.sslProxyingPolicy = file.isSSLProxyingEnabled ? file.sslProxyingPolicy : SSLProxyingPolicy(include: [], exclude: [])
         engine.mapLocalRules = file.isMapLocalEnabled ? file.mapLocalRules : []
+        engine.blockListRules = file.isBlockListEnabled ? file.blockListRules : []
+        engine.allowListRules = file.isAllowListEnabled ? file.allowListRules : []
     }
 
     /// Publish the engine's state for the browser companion, mirroring

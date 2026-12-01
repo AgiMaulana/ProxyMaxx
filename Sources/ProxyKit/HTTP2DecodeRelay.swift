@@ -60,7 +60,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// emits carries it, so the streams one connection multiplexed group together in the
     /// UI (#96). Nil in fixtures and decoders that never knew the tunnel's number.
     private let connectionID: Int?
-    private let localResolution: ((HTTPRequest) -> MapLocalOutcome?)?
+    private let resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)?
     private let onDiagnostic: ((String) -> Void)?
     private let onEmit: (Flow) -> Void
     /// Bound once the client leg's pipeline is live; frames written here are encoded
@@ -88,7 +88,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         clientAddress: String?,
         connectionID: Int? = nil,
         isIntercepted: Bool = true,
-        localResolution: ((HTTPRequest) -> MapLocalOutcome?)? = nil,
+        resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)? = nil,
         onDiagnostic: ((String) -> Void)? = nil,
         onEmit: @escaping (Flow) -> Void
     ) {
@@ -98,7 +98,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         self.clientAddress = clientAddress
         self.connectionID = connectionID
         self.isIntercepted = isIntercepted
-        self.localResolution = localResolution
+        self.resolution = resolution
         self.onDiagnostic = onDiagnostic
         self.onEmit = onEmit
     }
@@ -268,16 +268,25 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                 onEmit: onEmit
             )
             var stream = Stream(recorder: recorder)
-            if let outcome = localResolution?(request) {
-                switch outcome {
+            if let verdict = resolution?(request) {
+                switch verdict {
                 case .served(let resolution):
                     // Answering locally: the relay keeps this stream's frames from the
                     // origin, and the synthesized response goes onto the client leg.
                     if sendToClient != nil, clientEventLoop != nil {
                         stream.isLocallyServed = true
-                        scheduleLocalServe(streamID, resolution)
+                        scheduleLocalServe(streamID, response: resolution.response, source: resolution.sourceDescription, delay: resolution.delay)
                     } else {
                         onDiagnostic?("Map Local rule \"\(resolution.ruleName)\" skipped: no client writer yet")
+                    }
+                case .blocked(let resolution):
+                    // Same discipline as a served stream, and for the same reason: the
+                    // origin must never see a request that was refused here.
+                    if sendToClient != nil, clientEventLoop != nil {
+                        stream.isLocallyServed = true
+                        scheduleBlockedServe(streamID, response: resolution.response, source: resolution.sourceDescription)
+                    } else {
+                        onDiagnostic?("Block rule \"\(resolution.ruleName)\" skipped: no client writer yet")
                     }
                 case .unusable(let ruleName, let reason):
                     onDiagnostic?("Map Local rule \"\(ruleName)\" skipped: \(reason)")
@@ -359,14 +368,19 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// loop — a zero-delay serve must not run inline, because callers hold the capture
     /// lock and the write takes it. A stream the client reset while the delay ran is
     /// left alone: its flow already carries the reset.
-    private func scheduleLocalServe(_ streamID: HTTP2StreamID, _ resolution: MapLocalResolution) {
+    private func scheduleLocalServe(
+        _ streamID: HTTP2StreamID,
+        response: HTTPResponse,
+        source: String,
+        delay: TimeInterval
+    ) {
         guard let send = sendToClient, let loop = clientEventLoop else { return }
         let write: @Sendable () -> Void = { [weak self] in
-            self?.writeLocalResponse(streamID, resolution: resolution, send: send)
+            self?.writeSynthesizedResponse(streamID, response: response, source: source, delay: delay, blocked: false, send: send)
         }
-        if resolution.delay > 0 {
+        if delay > 0 {
             loop.scheduleTask(
-                in: .milliseconds(Int64(resolution.delay * 1000)),
+                in: .milliseconds(Int64(delay * 1000)),
                 write
             )
         } else {
@@ -374,9 +388,21 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         }
     }
 
-    private func writeLocalResponse(
+    /// Refuse a request a Block rule matched. No delay, and the flow is recorded as
+    /// blocked so the inspector names the rule.
+    private func scheduleBlockedServe(_ streamID: HTTP2StreamID, response: HTTPResponse, source: String) {
+        guard let send = sendToClient, let loop = clientEventLoop else { return }
+        loop.execute { [weak self] in
+            self?.writeSynthesizedResponse(streamID, response: response, source: source, delay: 0, blocked: true, send: send)
+        }
+    }
+
+    private func writeSynthesizedResponse(
         _ streamID: HTTP2StreamID,
-        resolution: MapLocalResolution,
+        response: HTTPResponse,
+        source: String,
+        delay: TimeInterval,
+        blocked: Bool,
         send: (HTTP2Frame) -> Void
     ) {
         lock.lock()
@@ -389,7 +415,6 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         streams[streamID]?.isComplete = true
         lock.unlock()
 
-        let response = resolution.response
         // The proxy frames the body itself, so framing headers the mapped file carried
         // are discarded and replaced with a length matching the DATA actually sent —
         // the same normalization the HTTP/1.1 path applies before writing.
@@ -422,7 +447,11 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         // version the mapped file itself carried.
         var recorded = response
         recorded.httpVersion = "HTTP/2"
-        recorder.serveLocal(recorded, source: resolution.sourceDescription, delay: resolution.delay)
+        if blocked {
+            recorder.recordBlocked(recorded, source: source)
+        } else {
+            recorder.serveLocal(recorded, source: source, delay: delay)
+        }
 
         // The stream is done; drop the recorder and keep only the ID that tells the
         // relay this stream's late frames stay on this side of the middle.

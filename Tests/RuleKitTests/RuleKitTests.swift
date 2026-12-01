@@ -405,6 +405,68 @@ final class RuleStorePersistenceTests: XCTestCase {
     }
 
     @MainActor
+    func testBlockAndAllowRulesSurviveASecondStore() {
+        let url = temporaryRulesFile()
+        let store = RuleStore(persistenceURL: url)
+        var blocked = BlockRule(name: "analytics", url: "*/analytics/*")
+        blocked.statusCode = 451
+        blocked.message = "no analytics here"
+        store.addBlockRule(blocked, to: .block)
+        store.addBlockRule(BlockRule(name: "health", url: "*/health"), to: .allow)
+        store.isAllowListEnabled = false
+        store.flushRulesToDisk()
+
+        let reloaded = RuleStore(persistenceURL: url)
+        XCTAssertEqual(reloaded.blockListRules.map(\.name), ["analytics"])
+        XCTAssertEqual(reloaded.blockListRules.first?.statusCode, 451)
+        XCTAssertEqual(reloaded.blockListRules.first?.message, "no analytics here")
+        XCTAssertEqual(reloaded.allowListRules.map(\.name), ["health"])
+        XCTAssertFalse(reloaded.isAllowListEnabled)
+        XCTAssertTrue(reloaded.isBlockListEnabled)
+    }
+
+    @MainActor
+    func testEffectiveRulesHonourTheMasterSwitches() {
+        let store = RuleStore()
+        store.addBlockRule(BlockRule(name: "blocked", url: "a/*"), to: .block)
+        store.addBlockRule(BlockRule(name: "allowed", url: "b/*"), to: .allow)
+        XCTAssertEqual(store.effectiveBlockListRules.count, 1)
+        XCTAssertEqual(store.effectiveAllowListRules.count, 1)
+
+        store.isBlockListEnabled = false
+        store.isAllowListEnabled = false
+        XCTAssertTrue(store.effectiveBlockListRules.isEmpty)
+        XCTAssertTrue(store.effectiveAllowListRules.isEmpty)
+    }
+
+    @MainActor
+    func testBlockRuleCRUDEachList() {
+        let store = RuleStore()
+        var rule = BlockRule(name: "one", url: "a/*")
+        store.addBlockRule(rule, to: .block)
+        store.addBlockRule(rule, to: .allow)
+        XCTAssertEqual(store.blockListRules.count, 1)
+        XCTAssertEqual(store.allowListRules.count, 1, "the same rule can live in both lists independently")
+
+        rule.name = "renamed"
+        store.updateBlockRule(rule, in: .block)
+        XCTAssertEqual(store.blockListRules.first?.name, "renamed")
+        XCTAssertEqual(store.allowListRules.first?.name, "one", "an edit only touches the named list")
+
+        store.duplicateBlockRule(id: rule.id, in: .block)
+        XCTAssertEqual(store.blockListRules.map(\.name), ["renamed", "renamed copy"])
+
+        store.moveBlockRule(.block, id: store.blockListRules[1].id, by: -1)
+        XCTAssertEqual(store.blockListRules.map(\.name), ["renamed copy", "renamed"])
+
+        // The duplicate has its own id, so removing the original leaves the copy behind —
+        // and it never touched the allow list, which still holds the rule's own id.
+        store.removeBlockRules(ids: [rule.id], from: .block)
+        XCTAssertEqual(store.blockListRules.map(\.name), ["renamed copy"])
+        XCTAssertEqual(store.allowListRules.count, 1)
+    }
+
+    @MainActor
     func testMissingFileLeavesEmptyStoreFromDefaultRules() throws {
         let reloaded = RuleStore(persistenceURL: temporaryRulesFile())
         XCTAssertTrue(reloaded.mapLocalRules.isEmpty)

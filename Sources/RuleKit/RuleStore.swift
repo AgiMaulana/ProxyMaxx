@@ -12,6 +12,14 @@ public final class RuleStore: ObservableObject {
     @Published public var mapLocalRules: [MapLocalRule] = []
     @Published public var isMapLocalEnabled: Bool = true
     @Published public var mapLocalBundles: [MapLocalBundle] = []
+
+    /// Block list rules, in the order they are evaluated. A match is refused.
+    @Published public var blockListRules: [BlockRule] = []
+    @Published public var isBlockListEnabled: Bool = true
+    /// Allow list rules. A match exempts a request from the block list.
+    @Published public var allowListRules: [BlockRule] = []
+    @Published public var isAllowListEnabled: Bool = true
+
     public let bundleStorageDirectory: URL
 
     /// Where the rules are saved on disk; `nil` keeps the store in memory only, which is
@@ -74,6 +82,10 @@ public final class RuleStore: ObservableObject {
         isMapLocalEnabled = state.isMapLocalEnabled
         mapLocalRules = state.mapLocalRules
         mapLocalBundles = state.mapLocalBundles
+        isBlockListEnabled = state.isBlockListEnabled
+        blockListRules = state.blockListRules
+        isAllowListEnabled = state.isAllowListEnabled
+        allowListRules = state.allowListRules
     }
 
     private func save() {
@@ -110,7 +122,11 @@ public final class RuleStore: ObservableObject {
             sslProxyingPolicy: sslProxyingPolicy,
             isMapLocalEnabled: isMapLocalEnabled,
             mapLocalRules: mapLocalRules,
-            mapLocalBundles: mapLocalBundles
+            mapLocalBundles: mapLocalBundles,
+            isBlockListEnabled: isBlockListEnabled,
+            blockListRules: blockListRules,
+            isAllowListEnabled: isAllowListEnabled,
+            allowListRules: allowListRules
         )
     }
 
@@ -175,6 +191,111 @@ public final class RuleStore: ObservableObject {
     public func clearMapLocalRules() {
         mapLocalRules.removeAll()
         for index in mapLocalBundles.indices { mapLocalBundles[index].ruleIDs.removeAll() }
+    }
+
+    // MARK: - Block and Allow lists
+
+    /// Which list a rule belongs to. Both hold the same type; the list is the meaning.
+    public enum RuleList: String, Sendable, CaseIterable {
+        case block
+        case allow
+    }
+
+    /// The block rules the proxy should apply right now, in evaluation order.
+    public var effectiveBlockListRules: [BlockRule] {
+        isBlockListEnabled ? blockListRules : []
+    }
+
+    /// The allow rules the proxy should apply right now, in evaluation order.
+    public var effectiveAllowListRules: [BlockRule] {
+        isAllowListEnabled ? allowListRules : []
+    }
+
+    /// The rules of `list`, in evaluation order.
+    public func blockRules(_ list: RuleList) -> [BlockRule] {
+        list == .block ? blockListRules : allowListRules
+    }
+
+    public func addBlockRule(_ rule: BlockRule, to list: RuleList) {
+        switch list {
+        case .block: blockListRules.append(rule)
+        case .allow: allowListRules.append(rule)
+        }
+    }
+
+    public func updateBlockRule(_ rule: BlockRule, in list: RuleList) {
+        switch list {
+        case .block:
+            guard let index = blockListRules.firstIndex(where: { $0.id == rule.id }) else { return }
+            blockListRules[index] = rule
+        case .allow:
+            guard let index = allowListRules.firstIndex(where: { $0.id == rule.id }) else { return }
+            allowListRules[index] = rule
+        }
+    }
+
+    public func removeBlockRules(ids: Set<UUID>, from list: RuleList) {
+        switch list {
+        case .block: blockListRules.removeAll { ids.contains($0.id) }
+        case .allow: allowListRules.removeAll { ids.contains($0.id) }
+        }
+    }
+
+    public func clearBlockRules(_ list: RuleList) {
+        switch list {
+        case .block: blockListRules.removeAll()
+        case .allow: allowListRules.removeAll()
+        }
+    }
+
+    public func setBlockRule(id: UUID, in list: RuleList, enabled: Bool) {
+        guard let index = (list == .block ? blockListRules : allowListRules).firstIndex(where: { $0.id == id }) else { return }
+        switch list {
+        case .block: blockListRules[index].isEnabled = enabled
+        case .allow: allowListRules[index].isEnabled = enabled
+        }
+    }
+
+    public func duplicateBlockRule(id: UUID, in list: RuleList) {
+        switch list {
+        case .block:
+            guard let index = blockListRules.firstIndex(where: { $0.id == id }) else { return }
+            var copy = blockListRules[index]
+            copy.id = UUID()
+            copy.name = copy.name.isEmpty ? "" : "\(copy.name) copy"
+            blockListRules.insert(copy, at: index + 1)
+        case .allow:
+            guard let index = allowListRules.firstIndex(where: { $0.id == id }) else { return }
+            var copy = allowListRules[index]
+            copy.id = UUID()
+            copy.name = copy.name.isEmpty ? "" : "\(copy.name) copy"
+            allowListRules.insert(copy, at: index + 1)
+        }
+    }
+
+    /// Reorder a list, since rule order decides which rule wins.
+    public func moveBlockRules(_ list: RuleList, from offsets: IndexSet, to destination: Int) {
+        var rules = blockRules(list)
+        let moved = offsets.sorted().map { rules[$0] }
+        for index in offsets.sorted(by: >) { rules.remove(at: index) }
+        let insertAt = max(0, min(destination - offsets.filter { $0 < destination }.count, rules.count))
+        rules.insert(contentsOf: moved, at: insertAt)
+        switch list {
+        case .block: blockListRules = rules
+        case .allow: allowListRules = rules
+        }
+    }
+
+    public func moveBlockRule(_ list: RuleList, id: UUID, by offset: Int) {
+        var rules = blockRules(list)
+        guard let index = rules.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard rules.indices.contains(target) else { return }
+        rules.swapAt(index, target)
+        switch list {
+        case .block: blockListRules = rules
+        case .allow: allowListRules = rules
+        }
     }
 
     // MARK: - Bundles

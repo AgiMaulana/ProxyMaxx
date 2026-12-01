@@ -284,11 +284,14 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         )
 
         var stream = Stream(recorder: recorder, resolved: resolved)
-        if let outcome = engine.localResolution(for: request) {
-            switch outcome {
+        if let verdict = engine.resolution(for: request) {
+            switch verdict {
             case .served(let resolution):
                 stream.isLocallyServed = true
-                scheduleLocalServe(streamID, resolution, recorder: recorder)
+                scheduleLocalServe(streamID, response: resolution.response, source: resolution.sourceDescription, delay: resolution.delay, recorder: recorder)
+            case .blocked(let resolution):
+                stream.isLocallyServed = true
+                scheduleBlockedServe(streamID, response: resolution.response, source: resolution.sourceDescription, recorder: recorder)
             case .unusable(let ruleName, let reason):
                 engine.emit(.diagnostic("Map Local rule \"\(ruleName)\" skipped: \(reason)"))
             }
@@ -448,30 +451,57 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
 
     // MARK: - Map Local
 
-    /// Write the mapped response onto the stream after the rule's delay, mirroring the
-    /// decode relay's synthesis (#83): correct h2 framing with a `Content-Length` that
-    /// matches the DATA actually sent.
-    private func scheduleLocalServe(_ streamID: HTTP2StreamID, _ resolution: MapLocalResolution, recorder: FlowRecorder) {
+    /// Schedule a synthesized response, after the rule's delay, mirroring the decode
+    /// relay's synthesis (#83): correct h2 framing with a `Content-Length` that matches
+    /// the DATA actually sent.
+    ///
+    /// The write is always dispatched, never run inline: `openStream` is in the middle of
+    /// building the stream, and a zero-delay serve must not write under it — the same
+    /// discipline the decode relay's `scheduleLocalServe` follows.
+    private func scheduleLocalServe(
+        _ streamID: HTTP2StreamID,
+        response: HTTPResponse,
+        source: String,
+        delay: TimeInterval,
+        recorder: FlowRecorder
+    ) {
         guard let channel = clientChannel else { return }
         let write: @Sendable () -> Void = { [weak self] in
-            self?.writeLocalResponse(streamID, resolution: resolution, recorder: recorder)
+            self?.writeSynthesizedResponse(streamID, response: response, source: source, delay: delay, blocked: false, recorder: recorder)
         }
-        // The write is always dispatched, never run inline: `openStream` is in the
-        // middle of building the stream, and a zero-delay serve must not write under
-        // it — the same discipline the decode relay's `scheduleLocalServe` follows.
-        if resolution.delay > 0 {
-            channel.eventLoop.scheduleTask(in: .milliseconds(Int64(resolution.delay * 1000)), write)
+        if delay > 0 {
+            channel.eventLoop.scheduleTask(in: .milliseconds(Int64(delay * 1000)), write)
         } else {
             channel.eventLoop.execute(write)
         }
     }
 
-    private func writeLocalResponse(_ streamID: HTTP2StreamID, resolution: MapLocalResolution, recorder: FlowRecorder) {
+    /// Refuse a request a Block rule matched. No delay, and the flow is recorded as
+    /// blocked so the inspector names the rule rather than showing a bare 403.
+    private func scheduleBlockedServe(
+        _ streamID: HTTP2StreamID,
+        response: HTTPResponse,
+        source: String,
+        recorder: FlowRecorder
+    ) {
+        guard let channel = clientChannel else { return }
+        channel.eventLoop.execute { [weak self] in
+            self?.writeSynthesizedResponse(streamID, response: response, source: source, delay: 0, blocked: true, recorder: recorder)
+        }
+    }
+
+    private func writeSynthesizedResponse(
+        _ streamID: HTTP2StreamID,
+        response: HTTPResponse,
+        source: String,
+        delay: TimeInterval,
+        blocked: Bool,
+        recorder: FlowRecorder
+    ) {
         guard let stream = streams[streamID], !stream.isDead else { return }
         let method = recorder.current.request.method
         streams[streamID]?.isDead = true
 
-        let response = resolution.response
         let forbidsBody = response.statusCode == 204
             || response.statusCode == 304
             || (100..<200).contains(response.statusCode)
@@ -500,7 +530,11 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         // version the mapped file itself carried.
         var recorded = response
         recorded.httpVersion = "HTTP/2"
-        recorder.serveLocal(recorded, source: resolution.sourceDescription, delay: resolution.delay)
+        if blocked {
+            recorder.recordBlocked(recorded, source: source)
+        } else {
+            recorder.serveLocal(recorded, source: source, delay: delay)
+        }
 
         streams.removeValue(forKey: streamID)
     }

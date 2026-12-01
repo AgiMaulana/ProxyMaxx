@@ -76,7 +76,9 @@ struct ProxyMaxxCLI {
                 ToolCommand.unsupported("export-log", reason: "Use `proxymaxx-cli flows --format har --output capture.har`, which exports the session the engine recorded.")
             case "custom-cert":
                 ToolCommand.unsupported("custom-cert", reason: "This build trusts its own generated root CA; use `proxymaxx-cli cert` to install, export or remove it.")
-            case "map-remote", "scripting", "block-list", "allow-list", "reverse-proxy",
+            case "block-list", "allow-list":
+                ToolCommand.unsupported(command, reason: "Manage the lists with `proxymaxx-cli rules \(command) list|create|update|delete|enable|disable`; this shorthand has no whole-tool verb of its own.")
+            case "map-remote", "scripting", "reverse-proxy",
                  "network-condition", "no-caching", "dns-spoofing", "breakpoint":
                 ToolCommand.unsupported(command, reason: "The \(command) tool is not implemented in this build yet.")
             case "paths":

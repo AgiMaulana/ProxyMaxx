@@ -272,6 +272,56 @@ final class HTTP2ClientLegTests: XCTestCase {
         XCTAssertNil(flow.error, "the origin was never dialed")
     }
 
+    /// A Block rule refuses a client-leg stream before any upstream dial: the authority is
+    /// pointed at a closed port, so a forwarded request would have failed with a 502. The
+    /// 403 arriving instead, with the flow tagged blocked, proves the origin was never
+    /// contacted.
+    func testClientLegBlockListRefusesWithoutUpstream() throws {
+        let harness = try makeHarness(clientLeg: true, originBody: "unused")
+        defer { harness.stop() }
+
+        harness.engine.blockListRules = [
+            BlockRule(name: "h2-block", url: "/blocked", matchStyle: .contains, includePath: true),
+        ]
+
+        let client = try H2ProxyClient(proxyPort: harness.engine.boundPort!)
+        defer { client.close() }
+        let streamID = try client.request(scheme: "http", authority: "127.0.0.1:9", path: "/blocked")
+
+        XCTAssertEqual(client.waitForStatuses(count: 1, on: streamID, timeout: 5), [403])
+        XCTAssertEqual(client.waitForBody(on: streamID, timeout: 5), Data("Blocked by ProxyMaxx".utf8))
+
+        let flow = try XCTUnwrap(harness.waitForFlows(matching: { $0.request.path == "/blocked" }, count: 1, timeout: 5).first)
+        XCTAssertEqual(flow.response?.statusCode, 403)
+        XCTAssertEqual(flow.response?.httpVersion, "HTTP/2")
+        XCTAssertTrue(flow.isBlocked)
+        XCTAssertNil(flow.error, "the origin was never dialed")
+    }
+
+    /// An allow rule exempts a client-leg stream from a block that covers everything, so
+    /// the request is forwarded normally.
+    func testClientLegAllowRuleExemptsFromBlock() throws {
+        let harness = try makeHarness(clientLeg: true, originBody: "from-origin")
+        defer { harness.stop() }
+
+        harness.engine.blockListRules = [
+            BlockRule(name: "block-all", url: "127.0.0.1", matchStyle: .contains, includePath: false),
+        ]
+        harness.engine.allowListRules = [
+            BlockRule(name: "exempt", url: "/exempt", matchStyle: .contains, includePath: true),
+        ]
+
+        let client = try H2ProxyClient(proxyPort: harness.engine.boundPort!)
+        defer { client.close() }
+        let streamID = try client.request(
+            scheme: "http", authority: "127.0.0.1:\(harness.originPort)", path: "/exempt"
+        )
+
+        XCTAssertEqual(client.waitForStatuses(count: 1, on: streamID, timeout: 5), [200])
+        let flow = try XCTUnwrap(harness.waitForFlows(matching: { $0.request.path == "/exempt" }, count: 1, timeout: 5).first)
+        XCTAssertFalse(flow.isBlocked)
+    }
+
     // MARK: - Caps and lifecycle
 
     /// An upload past `maxRequestBodyBytes` is refused with a `413` on the stream and

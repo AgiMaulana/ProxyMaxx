@@ -47,7 +47,8 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 | Map Local | Yes | Pro | Yes | Yes | Addon |
 | Map Remote | Planned | Pro | Yes | Yes | Addon |
 | Breakpoints | Planned | Yes | Yes | Yes | Yes |
-| Mock responses | No | Pro | Yes | Yes | Addon |
+| Mock responses | Yes (Local Override) | Pro | Yes | Yes | Addon |
+| Allow/Block list | Yes | Pro | Yes | Yes | Addon |
 | Scripting | Planned | Planned | Yes | Yes | Python |
 | Android emulator setup | One click | One click | Manual | Manual | Manual |
 | Android CA injection | One click | Pro | No | Manual | No |
@@ -186,6 +187,26 @@ Invalid packages and duplicate identities are rejected before configuration chan
 
 ![The ZIP import preview, showing rule order and relative bundled response paths before activation](docs/screenshots/mac-app-local-override-import-bundle.png)
 
+### Allow/Block list
+
+Refuse a request instead of forwarding it — the other half of Local Override. A **block**
+rule matches a URL and answers with its own status and plain-text body (403 and
+"Blocked by ProxyMaxx" unless the rule says otherwise), so the client sees a clean refusal
+rather than a hung socket. An **allow** rule exempts a request from every block rule, which
+is how an exception is carved out of a broad block.
+
+- Rules match the same way as Map Local — Contains, Match Wildcard, Match Regex
+  (full-match) or Exact, optionally filtered by method — and are evaluated top to bottom
+  with the first match winning.
+- Precedence is **Map Local → Allow → Block → forward**, so a mocked URL keeps winning and
+  an empty configuration changes nothing.
+- A refused request is recorded as a completed flow carrying the rule's name, so the table
+  and the inspector say *why* it was refused instead of showing a bare 403.
+- No upstream dial: the refusal happens inside the proxy, over HTTP/1.1, the HTTP/2 client
+  leg and decoded h2 tunnels alike.
+- Managed in the **Block List** window (⇧⌘B) or headless with `proxymaxx-cli rules
+  block-list` and `rules allow-list`.
+
 ### Certificates and system proxy
 
 - One-click certificate install into the user trust domain, and CA export.
@@ -234,7 +255,7 @@ Invalid packages and duplicate identities are rejected before configuration chan
 ## Roadmap
 
 Not yet implemented, planned in order: Map Remote, Breakpoint, Scripting (JavaScriptCore),
-Allow/Block list, DNS Spoofing, Network Throttling, Reverse Proxy, External/SOCKS proxy,
+DNS Spoofing, Network Throttling, Reverse Proxy, External/SOCKS proxy,
 Compose, Diff, GraphQL/Protobuf, MCP server.
 
 ## Quick start
