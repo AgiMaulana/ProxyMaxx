@@ -91,6 +91,13 @@ proxymaxx-cli flows  [--filter TEXT] [--method M] [--errors-only] [--host H] [--
                      [--pinned] [--saved] [--since 30s|5m|2h|1d] [--limit N]
                      [--flow-mode summary|full] [--out PATH] [--follow] [--text]
                      [--fail-on-match] [--format har [--output PATH]]
+proxymaxx-cli compose --url URL [-H "Name: value"]... [--method M]
+                     [--body TEXT | --body-file PATH] [--via-proxy] [--port N]
+                     [--timeout SECONDS] [--format text|json|full]
+proxymaxx-cli compose --saved NAME [route and format flags as above]
+proxymaxx-cli compose list [--json]
+proxymaxx-cli compose save --name NAME --url URL [-H …] [--method] [--body|--body-file]
+proxymaxx-cli compose delete --name NAME
 proxymaxx-cli status
 proxymaxx-cli version [--short] [--json]
 proxymaxx-cli proxy on | off | status
@@ -184,6 +191,35 @@ NDJSON diagnostics:
 proxymaxx-cli flows --out "$LOG" --errors-only --flow-mode full --fail-on-match \
   > failing-flows.ndjson
 ```
+
+`compose` sends one request and prints the exchange in the same shape `flows` emits, so an
+agent parses the response with the parser it already has. No relay path exists: the request
+leaves through `URLSession` and the result is an ordinary flow.
+
+```sh
+proxymaxx-cli compose --url https://api.example.com/users \
+    -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" \
+    --method POST --body '{"name":"x"}' --format full
+```
+
+`direct` (the default) dials the origin regardless of the system proxy and the engine's
+state; `--via-proxy` points at `--port`, else the running engine's port, else `9090`, so Map
+Local, Map Remote, the Allow/Block lists and capture all apply. `--format full` adds headers
+and a decoded body preview; `--format text` prints the one-line view. A transport failure or
+an unparsable URL exits `1`, usage exits `2`.
+
+Saved requests live in `compose.json` beside the rules file, and `save` replaces a request of
+the same name instead of appending a copy:
+
+```sh
+proxymaxx-cli compose save --name "Smoke test" --url https://httpbin.org/get
+proxymaxx-cli compose --saved "Smoke test" --format json
+proxymaxx-cli compose list --json
+proxymaxx-cli compose delete --name "Smoke test"
+```
+
+The app reads the same file when its Compose window opens, so a request saved here appears
+there without a relaunch.
 
 Rules come in two surfaces that write the same file.
 

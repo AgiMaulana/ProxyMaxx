@@ -50,6 +50,7 @@ struct Arguments {
         "activate", "detach", "dry-run", "errors-only", "fail-on-match", "follow", "force",
         "h", "help", "host-only", "include-non-success", "include-physical", "json", "magisk", "no-magisk",
         "open", "pem", "pinned", "print", "remove", "saved", "short", "text", "v", "version",
+        "via-proxy",
     ]
 
     /// The option name behind a token, or nil when the token is a positional value.
@@ -78,6 +79,28 @@ struct Arguments {
 
     func has(_ name: String) -> Bool { values[name] != nil }
     func value(_ name: String) -> String? { values[name] }
+
+    /// Every occurrence of a repeatable flag, in the order given.
+    ///
+    /// `values` keeps one entry per name, which is right for a flag that means one thing
+    /// once; `-H` repeats and each repeat must survive, so `compose` reads them here.
+    func allValues(_ name: String) -> [String] {
+        var collected: [String] = []
+        var index = 0
+        while index < tokens.count {
+            guard Self.optionName(tokens[index]) == name else {
+                index += 1
+                continue
+            }
+            if index + 1 < tokens.count, Self.optionName(tokens[index + 1]) == nil {
+                collected.append(tokens[index + 1])
+                index += 2
+            } else {
+                index += 1
+            }
+        }
+        return collected
+    }
 }
 
 extension CommandLine {
@@ -134,6 +157,21 @@ enum Help {
                            unified diff by default, or --format json / summary. Exits 1
                            when the two are identical, so `... && echo same` reads
                            naturally.
+      proxymaxx-cli compose --url URL [-H "Name: value"]... [--method M]
+                           [--body TEXT | --body-file PATH] [--via-proxy] [--port N]
+                           [--timeout SECONDS] [--format text|json|full]
+      proxymaxx-cli compose --saved NAME [route and format flags as above]
+      proxymaxx-cli compose list [--json]
+      proxymaxx-cli compose save --name NAME --url URL [-H …] [--method] [--body|--body-file]
+      proxymaxx-cli compose delete --name NAME
+                           Send an ad-hoc request and print the exchange in the same shape
+                           `flows` emits. `direct` (default) dials the origin regardless of
+                           proxy state; `--via-proxy` points at --port, else the running
+                           engine, else 9090, so rules and capture apply. --format full adds
+                           headers and a body preview. Exit 1 on a transport failure or a
+                           URL that does not parse, 2 on usage. The saved collection is
+                           compose.json; `save` replaces a request of the same name, and
+                           the app sees CLI writes the next time its Compose window opens.
       proxymaxx-cli status                 Print owner/pid/ports of the running proxy.
       proxymaxx-cli version [--short] [--json]
                            Print the installed version of ProxyMaxx. --short prints
