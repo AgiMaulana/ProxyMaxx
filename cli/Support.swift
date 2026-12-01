@@ -105,7 +105,9 @@ enum Help {
                            Application Support/ProxyMaxx/session.ndjson).
       proxymaxx-cli stop   [--force]
                            Ask the process that owns the engine (CLI or app) to stop.
-                           Idempotent: stopping when nothing runs still succeeds.
+                           Idempotent: stopping when nothing runs still succeeds. Also
+                           repairs a system proxy left pointing at a dead engine when
+                           the leftover registry proves an unclean exit wrote it.
       proxymaxx-cli flows  [--filter TEXT] [--method M] [--http2] [--errors-only] [--host H]
                            [--app A] [--connection N] [--pinned] [--saved] [--since 30s|5m|2h|1d]
                            [--limit N] [--flow-mode summary|full] [--out PATH] [--follow] [--text]

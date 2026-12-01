@@ -124,7 +124,10 @@ status object on stdout): the fire-and-forget form for an agent, without a secon
 starts the engine. Every other flag is inherited by the background process, and its stdout
 stream is discarded, so flows go to the session log instead. Diagnostics land in `serve.log`
 beside it. `proxymaxx-cli stop` stops whichever process owns the engine, CLI or app, and is
-idempotent: stopping when nothing runs still succeeds.
+idempotent: stopping when nothing runs still succeeds. If a run was killed before it could
+clean up, `stop` also repairs the macOS system proxy: a leftover `proxy-registry.json` whose
+dead writer's `httpPort` is still the system proxy target is proof enough to turn it off, so a
+SIGKILL no longer leaves networking pointed at a dead engine.
 
 `flows` reads the session log and prints one flow per line, narrowed exactly like the app's
 filter bar. `--http2` keeps only the flows that spoke HTTP/2 — intercepted tunnels, the direct
