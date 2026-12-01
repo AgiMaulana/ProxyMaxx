@@ -74,7 +74,12 @@ struct MainView: View {
         .sheet(isPresented: $model.showDiffWindow) {
             DiffView(flows: flows, seed: model.diffSeed)
         }
-        .sheet(isPresented: $model.showComposeWindow) {
+        .sheet(isPresented: $model.showComposeWindow, onDismiss: {
+            // SwiftUI stops delivering `flowStore.$revision` to this view while a sheet is
+            // up, so flows captured during Compose (the viaProxy path) left the traffic
+            // cache stale until some unrelated filter or navigation change resynced it.
+            updateSnapshot()
+        }) {
             ComposeView(model: model, store: model.composeStore, seed: model.composeSeed)
         }
         .sheet(isPresented: $model.showCertificateSheet) {
