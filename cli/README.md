@@ -192,6 +192,8 @@ The JSON surface, for a parser that already speaks the envelope:
 ```sh
 proxymaxx-cli rules map-local    list | get <id> | create <url> | update <id> | delete <id>
                                  | enable [<id>] | disable [<id>]
+proxymaxx-cli rules block-list   <the same actions>
+proxymaxx-cli rules allow-list   <the same actions>
 proxymaxx-cli rules ssl-proxying list
     | create --list include|exclude --pattern P
     | delete --list include|exclude --pattern P
@@ -274,6 +276,32 @@ proxymaxx-cli rules map-local create 'api.example.com/v1/*' --path /tmp/stub.jso
 ```
 
 `--input` reads the rule from stdin or a file when a shell hand-typed command is awkward.
+
+### Allow and Block lists
+
+`rules block-list` and `rules allow-list` take the same verbs as `rules map-local` and
+write the same `rules.json`, so a `serve` watcher reloads them live. A block match is
+refused with the rule's status and body instead of being forwarded; an allow match is
+checked first and exempts the request from every block rule.
+
+```sh
+proxymaxx-cli rules block-list create '*/analytics/*' --match wildcard --name analytics
+proxymaxx-cli rules block-list create 'api.example.com/v1/admin/*' --method POST --status 451
+proxymaxx-cli rules allow-list create '*/analytics/health' --name health-check
+
+# The same rule verbs, including an id to flip one rule instead of the whole tool:
+proxymaxx-cli rules block-list list [--enabled true|false]
+proxymaxx-cli rules block-list get <id>
+proxymaxx-cli rules block-list update <id> [--body TEXT] [--status N]
+proxymaxx-cli rules block-list delete <id>
+proxymaxx-cli rules block-list disable          # the whole tool
+```
+
+Fields: `--name --method --match contains|wildcard|regex|exact --include-subpaths
+--status --body --enabled`, plus `--input PATH|-` as for Map Local. `--status` and
+`--body` only matter on the block list; an allow rule never answers anything. The flow a
+refusal produces carries `blocked: true` and `blockedBy`, which `flows` prints and a HAR
+export records in the entry's comment.
 
 Certificates and transfer:
 
@@ -389,9 +417,12 @@ These names are recognised but not implemented, so an agent that discovers them 
 mistake a missing feature for a crash. Each answers with an `unsupported` envelope and exits
 `1`:
 
-`map-remote`, `scripting`, `block-list`, `allow-list`, `reverse-proxy`,
-`network-condition`, `no-caching`, `dns-spoofing`, `breakpoint`, `mcp`, `activate`,
-`unlink`, `custom-cert`, `export-log`.
+`map-remote`, `scripting`, `reverse-proxy`, `network-condition`, `no-caching`,
+`dns-spoofing`, `breakpoint`, `mcp`, `activate`, `unlink`, `custom-cert`, `export-log`.
+
+Bare `block-list` and `allow-list` are also recognised but answer with a pointer instead:
+the lists are managed through `rules block-list …` and `rules allow-list …`, which is the
+shape every other rule tool uses.
 
 `activate` and `unlink` have no work to do here: this build has no licence key.
 

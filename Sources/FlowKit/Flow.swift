@@ -34,6 +34,10 @@ public struct Flow: Identifiable, Codable, Sendable {
     /// Set when the response was answered from a Map Local file or directory, in which
     /// case this names what was served. Nil for a response that came from the network.
     public var localMapSource: String?
+    /// Set when a Block rule refused the request, naming the rule that matched. Nil for
+    /// everything the proxy forwarded or served. Optional so session logs written before
+    /// the Allow/Block lists existed still decode.
+    public var blockedBy: String?
     /// Frames exchanged after a `101 Switching Protocols` response. Nil on everything
     /// that is not a WebSocket flow; optional so session logs written before frame
     /// capture existed still decode.
@@ -64,6 +68,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         source: FlowSource = .local,
         error: String? = nil,
         localMapSource: String? = nil,
+        blockedBy: String? = nil,
         webSocketMessages: [WebSocketMessage]? = nil,
         isPinned: Bool = false,
         colorTag: Int? = nil,
@@ -84,6 +89,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         self.source = source
         self.error = error
         self.localMapSource = localMapSource
+        self.blockedBy = blockedBy
         self.webSocketMessages = webSocketMessages
         self.isPinned = isPinned
         self.colorTag = colorTag
@@ -116,6 +122,9 @@ public struct Flow: Identifiable, Codable, Sendable {
     }
     /// True when this response came from a Map Local rule rather than the network.
     public var isMappedLocally: Bool { localMapSource != nil }
+
+    /// True when a Block rule refused this request rather than the server answering it.
+    public var isBlocked: Bool { blockedBy != nil }
 
     /// Approximate in-memory payload bytes for this flow (request body, response body, and WebSocket frames).
     public var payloadBytes: Int {

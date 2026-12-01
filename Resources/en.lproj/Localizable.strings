@@ -51,6 +51,7 @@
 "common.untitled" = "Untitled";
 "common.any" = "ANY";
 "common.mapLocal" = "Local Override";
+"common.blockList" = "Block List";
 "common.sslProxying" = "TLS Inspect";
 "common.certificates" = "Certificates";
 "common.android" = "Android";
@@ -148,6 +149,7 @@
 "inspector.contentType" = "Content-Type";
 "inspector.contentLength" = "Content-Length";
 "inspector.mappedFrom" = "Mapped from";
+"inspector.blockedBy" = "Blocked by";
 "inspector.streaming" = "Streaming";
 "inspector.truncated" = "Truncated";
 "inspector.truncatedHelp" = "Payload was truncated to respect capture limits";
@@ -479,6 +481,7 @@
 "menu.clearSession" = "Clear Session";
 "menu.reportIssue" = "Report Issue…";
 "menu.mapLocal" = "Local Override…";
+"menu.blockList" = "Block List…";
 "menu.androidEmulator" = "Open Android Emulator Guide";
 "menu.androidDevice" = "Open Android Device Guide";
 "menu.installBrowserExtension" = "Install Browser Extension…";
@@ -570,3 +573,42 @@
 
 /* Map Local import progress (ZIP and HAR) */
 "mapLocal.validating" = "Importing…";
+
+/* MARK: Block List */
+"blockList.title" = "Allow & Block";
+"blockList.block" = "Block";
+"blockList.allow" = "Allow";
+"blockList.enabled" = "On";
+"blockList.enableBlock" = "While on, a request a block rule matches is refused instead of reaching the server.";
+"blockList.enableAllow" = "While on, a request an allow rule matches is never blocked.";
+"blockList.newRule" = "New Rule";
+"blockList.newRuleTitle" = "New Rule";
+"blockList.editRuleTitle" = "Edit Rule";
+"blockList.order" = "#";
+"blockList.matchStyleColumn" = "Match Style";
+"blockList.matchingURLs" = "Matching URL";
+"blockList.response" = "Response";
+"blockList.filterPlaceholder" = "Filter by name or URL";
+"blockList.count" = "%lld rules";
+"blockList.empty" = "No rules yet. A rule matches a URL and, on the block list, refuses it.";
+"blockList.noMatches" = "No rules match this filter.";
+"blockList.clearFilters" = "Clear Filter";
+"blockList.enableRule" = "Enable Rule";
+"blockList.disableRule" = "Disable Rule";
+"blockList.reorder" = "Reorder";
+"blockList.moveUp" = "Move Up";
+"blockList.moveDown" = "Move Down";
+"blockList.blockHelp" = "First matching rule wins. An allow rule is checked first, so it exempts a request from every block rule.";
+"blockList.allowHelp" = "An allow rule exempts a request from the block list. It sends nothing itself.";
+"blockList.name" = "Name";
+"blockList.namePlaceholder" = "Optional";
+"blockList.url" = "URL";
+"blockList.urlPlaceholder" = "*/analytics/*";
+"blockList.matchStyle" = "Match Style";
+"blockList.includeSubpaths" = "Include the path, not just the host";
+"blockList.status" = "Status";
+"blockList.body" = "Body";
+"blockList.bodyPlaceholder" = "Blocked by ProxyMaxx";
+"blockList.responseHelp" = "The client receives this status and plain-text body. The flow is recorded as blocked, so the inspector names the rule.";
+"blockList.urlRequired" = "A URL is required.";
+"blockList.statusInvalid" = "The status must be between 100 and 599.";

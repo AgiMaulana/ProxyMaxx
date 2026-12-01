@@ -320,13 +320,16 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             onEmit: { flow in engine.emitFlow(flow) }
         )
 
-        // A Map Local rule answers before we ever dial upstream. A rule whose content
-        // cannot be read is reported and then ignored, so the request falls through to
-        // the remote server, which is the behaviour ProxyMaxx documents for a missing directory.
-        if let outcome = engine.localResolution(for: request) {
-            switch outcome {
+        // A rule answers before we ever dial upstream. A rule whose content cannot be read
+        // is reported and then ignored, so the request falls through to the remote server,
+        // which is the behaviour ProxyMaxx documents for a missing directory.
+        if let verdict = engine.resolution(for: request) {
+            switch verdict {
             case .served(let resolution):
                 serveLocal(resolution, on: channel, keepAlive: head.isKeepAlive, suppressBody: head.method == .HEAD, recorder: recorder)
+                return
+            case .blocked(let resolution):
+                writeBlockedResponse(resolution, on: channel, keepAlive: head.isKeepAlive, suppressBody: head.method == .HEAD, recorder: recorder)
                 return
             case .unusable(let ruleName, let reason):
                 engine.emit(.diagnostic("Map Local rule \"\(ruleName)\" skipped: \(reason)"))
@@ -419,7 +422,30 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         suppressBody: Bool,
         recorder: FlowRecorder
     ) {
-        let response = resolution.response
+        recorder.serveLocal(resolution.response, source: resolution.sourceDescription, delay: resolution.delay)
+        writeResponse(resolution.response, on: channel, keepAlive: keepAlive, suppressBody: suppressBody)
+    }
+
+    /// Refuse a request a Block rule matched. No delay: a refusal is immediate, and the
+    /// flow is recorded as blocked rather than served so the inspector names the rule.
+    private func writeBlockedResponse(
+        _ resolution: BlockResolution,
+        on channel: Channel,
+        keepAlive: Bool,
+        suppressBody: Bool,
+        recorder: FlowRecorder
+    ) {
+        recorder.recordBlocked(resolution.response, source: resolution.sourceDescription)
+        writeResponse(resolution.response, on: channel, keepAlive: keepAlive, suppressBody: suppressBody)
+    }
+
+    /// Write one synthesized response onto the client connection.
+    private func writeResponse(
+        _ response: HTTPResponse,
+        on channel: Channel,
+        keepAlive: Bool,
+        suppressBody: Bool
+    ) {
         let forbidsBody = response.statusCode == 204
             || response.statusCode == 304
             || (100..<200).contains(response.statusCode)
@@ -433,8 +459,6 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         } else {
             headers.replaceOrAdd(name: "Content-Length", value: "\(response.body.count)")
         }
-
-        recorder.serveLocal(response, source: resolution.sourceDescription, delay: resolution.delay)
 
         let head = HTTPResponseHead(
             version: .http1_1,

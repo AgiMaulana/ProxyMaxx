@@ -138,6 +138,17 @@ enum Help {
       proxymaxx-cli proxy on | off | status   Manage the macOS system HTTP/HTTPS proxy.
       proxymaxx-cli proxy-host             Print local proxy IP and port as JSON for scripts.
       proxymaxx-cli maplocal on | off      Toggle the Map Local tool.
+      proxymaxx-cli rules block-list  list | get <id> | create <url> | update <id>
+                                      | delete <id> | enable [<id>] | disable [<id>]
+      proxymaxx-cli rules allow-list  <same actions>
+                           Manage the Allow and Block lists. A block match is refused with
+                           the rule's status and body (403 "Blocked by ProxyMaxx" by
+                           default) instead of reaching the server. The allow list is
+                           checked first, so a match there exempts a request from every
+                           block rule. Fields: --name --method --match
+                           contains|wildcard|regex|exact --include-subpaths --status
+                           --body --enabled. An id flips or edits one rule; no id flips the
+                           tool's master switch.
       proxymaxx-cli clear-session          Empty the app's captured flows (app must be open).
 
       proxymaxx-cli rules map-local list | get <id> | create <url> | update <id> | delete <id>
@@ -338,6 +349,45 @@ enum MapLocalJSON {
     }
 
     static func expanded(_ path: String) -> String { (path as NSString).expandingTildeInPath }
+}
+
+/// Convert a `BlockRule` into the flat JSON object the `rules block-list` and
+/// `rules allow-list` commands read and write.
+///
+/// Field names follow `MapLocalJSON` where the concepts line up (`enabled`, `method`,
+/// `url`, `match`, `include_subpaths`), so an agent that learnt one tool already knows the
+/// shape of the other. `status` and `body` exist only on the block list.
+enum BlockRuleJSON {
+    static func object(_ rule: BlockRule) -> [String: Any] {
+        [
+            "id": rule.id.uuidString,
+            "name": rule.name,
+            "enabled": rule.isEnabled,
+            "method": rule.method.displayName,
+            "url": rule.url,
+            "match": rule.matchStyle.rawValue,
+            "include_subpaths": rule.includePath,
+            "status": rule.statusCode,
+            "body": rule.message,
+        ]
+    }
+
+    /// Apply the changed fields of a JSON object onto a rule. Unknown keys are ignored.
+    static func apply(_ object: [String: Any], to rule: inout BlockRule) throws {
+        if let name = object["name"] as? String { rule.name = name }
+        if let enabled = object["enabled"] as? Bool { rule.isEnabled = enabled }
+        if let method = object["method"] as? String { rule.method = MethodMatch(method) }
+        if let url = object["url"] as? String { rule.url = url }
+        if let match = object["match"] as? String {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be one of contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
+        if let status = object["status"] as? Int { rule.statusCode = status }
+        if let body = object["body"] as? String { rule.message = body }
+    }
 }
 
 /// Parse a `--flag` value as a boolean. A bare `--flag` (empty value) reads as true,

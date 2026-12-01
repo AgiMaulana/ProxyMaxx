@@ -282,6 +282,27 @@ final class FlowRecorder: @unchecked Sendable {
         onEmit(snapshot)
     }
 
+    /// Record a response a Block rule produced instead of the origin answering, and close
+    /// the flow out in one step.
+    ///
+    /// Mirrors `serveLocal`, but tags the flow as blocked: the row and the inspector name
+    /// the rule that refused it rather than showing a bare 403 that looks like a server
+    /// response. There is no delay, because a refusal is immediate.
+    func recordBlocked(_ response: HTTPResponse, source: String) {
+        mutate { flow in
+            let completedAt = Date()
+            var resp = response
+            if resp.body.count > configuration.maxCapturedResponseBodyBytes {
+                resp.body = resp.body.prefix(configuration.maxCapturedResponseBodyBytes)
+                flow.responseBodyTruncated = true
+            }
+            flow.response = resp
+            flow.blockedBy = source
+            flow.timing.responseStarted = completedAt
+            flow.timing.end = completedAt
+        }
+    }
+
     /// Record a response that was produced locally by a Map Local rule instead of
     /// arriving from upstream, and close the flow out in one step.
     func serveLocal(_ response: HTTPResponse, source: String, delay: TimeInterval) {

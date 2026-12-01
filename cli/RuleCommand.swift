@@ -104,6 +104,7 @@ enum RuleCommand {
     static func deliver(
         _ op: CommandIPC.Operation,
         rule: MapLocalRule? = nil,
+        blockRule: BlockRule? = nil,
         target: Selector? = nil,
         by: Int? = nil,
         tool: String? = nil,
@@ -118,6 +119,7 @@ enum RuleCommand {
         let message = CommandIPC.Message(
             op: op,
             rule: rule,
+            blockRule: blockRule,
             targetID: target?.id.map(\.uuidString),
             targetName: target?.name,
             targetURL: target?.url,

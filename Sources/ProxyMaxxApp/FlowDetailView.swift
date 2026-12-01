@@ -280,6 +280,9 @@ struct FlowDetailView: View {
                 if let source = flow.localMapSource {
                     keyValueTable([("inspector.mappedFrom", source)])
                 }
+                if let rule = flow.blockedBy {
+                    keyValueTable([("inspector.blockedBy", rule)])
+                }
                 headersSection("inspector.responseHeaders", response.headers)
                 bodySection(
                     "inspector.responseBody",

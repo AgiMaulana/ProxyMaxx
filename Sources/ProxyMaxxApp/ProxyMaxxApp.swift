@@ -70,6 +70,9 @@ struct ProxyMaxxApp: App {
                 Button("menu.mapLocal") { model.showMapLocalWindow = true }
                     .keyboardShortcut("l", modifiers: .command)
 
+                Button("menu.blockList") { model.showBlockListWindow = true }
+                    .keyboardShortcut("b", modifiers: [.command, .shift])
+
                 Divider()
 
                 Button("cert.installAndroid") {

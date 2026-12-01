@@ -78,12 +78,71 @@ public final class ProxyEngine: @unchecked Sendable {
         }
     }
 
-    /// The local response for `request`, if a Map Local rule matches it.
+    private let blockListLock = NSLock()
+    private var _blockListRules: [BlockRule] = []
+    private var _allowListRules: [BlockRule] = []
+
+    /// The Block list rules to apply, in evaluation order. An empty list disables the tool.
+    /// Safe to mutate from any thread.
+    public var blockListRules: [BlockRule] {
+        get {
+            blockListLock.lock(); defer { blockListLock.unlock() }
+            return _blockListRules
+        }
+        set {
+            blockListLock.lock()
+            _blockListRules = newValue
+            blockListLock.unlock()
+        }
+    }
+
+    /// The Allow list rules, which exempt a request from the Block list.
+    /// Safe to mutate from any thread.
+    public var allowListRules: [BlockRule] {
+        get {
+            blockListLock.lock(); defer { blockListLock.unlock() }
+            return _allowListRules
+        }
+        set {
+            blockListLock.lock()
+            _allowListRules = newValue
+            blockListLock.unlock()
+        }
+    }
+
+    /// One rule's answer for a request that must not be forwarded as-is.
+    ///
+    /// `MapLocalOutcome` stays as it is — it is public and well tested — so this wraps it
+    /// beside the block verdict rather than growing its cases.
+    enum ProxyVerdict: Sendable {
+        /// A Map Local rule matched and its content was read.
+        case served(MapLocalResolution)
+        /// A Block rule matched and the request is refused.
+        case blocked(BlockResolution)
+        /// A rule matched but could not be applied; the request is forwarded and the
+        /// reason reported, so a missing mapped file does not break the page.
+        case unusable(ruleName: String, reason: String)
+    }
+
+    /// What the proxy should do with `request` instead of forwarding it.
     ///
     /// Only decrypted requests reach this: a host excluded from SSL Proxying is relayed
     /// opaquely, so its requests are never visible to rewrite.
-    func localResolution(for request: HTTPRequest) -> MapLocalOutcome? {
-        MapLocalResponder.resolve(request: request, rules: mapLocalRules)
+    ///
+    /// Order is Map Local, then Allow, then Block, then forward. Map Local answers first so
+    /// a mocked endpoint keeps winning; Allow short-circuits Block so an exemption can carve
+    /// a hole in a broad block.
+    func resolution(for request: HTTPRequest) -> ProxyVerdict? {
+        if let outcome = MapLocalResponder.resolve(request: request, rules: mapLocalRules) {
+            switch outcome {
+            case .served(let resolution): return .served(resolution)
+            case .unusable(let ruleName, let reason): return .unusable(ruleName: ruleName, reason: reason)
+            }
+        }
+        if let blocked = BlockResponder.resolve(request: request, allow: allowListRules, block: blockListRules) {
+            return .blocked(blocked)
+        }
+        return nil
     }
 
     /// The next h2 connection number, starting at 1. Safe to call from any thread.
@@ -734,9 +793,9 @@ public final class ProxyEngine: @unchecked Sendable {
             clientApp: clientApp,
             clientAddress: HTTPForwardHandler.clientAddress(channel),
             connectionID: connectionID,
-            localResolution: { [weak self] request in
+            resolution: { [weak self] request in
                 guard let self else { return nil }
-                return self.localResolution(for: request)
+                return self.resolution(for: request)
             },
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
             onEmit: { [weak self] flow in self?.emitFlow(flow) }
@@ -1196,9 +1255,9 @@ public final class ProxyEngine: @unchecked Sendable {
             clientAddress: HTTPForwardHandler.clientAddress(client),
             connectionID: connectionID,
             isIntercepted: false,
-            localResolution: { [weak self] request in
+            resolution: { [weak self] request in
                 guard let self else { return nil }
-                return self.localResolution(for: request)
+                return self.resolution(for: request)
             },
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
             onEmit: { [weak self] flow in self?.emitFlow(flow) }
