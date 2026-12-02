@@ -431,6 +431,11 @@ its own settings instead of sharing the installed release's `UserDefaults` domai
 `release` bundles keep `com.proxymaxx.app`, which is what the cask and the update check look
 for.
 
+Every shipped binary — the app, the CLI, and the browser host — is a universal arm64+x86_64
+build, so the same DMG runs on Apple silicon and Intel Macs. `Scripts/bundle-app.sh` links
+both slices and fails if one is missing; `swift build` and `Scripts/run.sh` stay single-arch
+for the machine you are on.
+
 ```sh
 Scripts/bundle-app.sh release --with-android-vpn   # local release bundle
 Scripts/build-all.sh release                       # the same thing, for CI
