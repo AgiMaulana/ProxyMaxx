@@ -727,3 +727,44 @@
 /* Flow inspector: a protobuf body names a message type no imported schema defines. */
 "inspector.schemaMissing" = "Schema missing";
 "inspector.schemaMissingHelp" = "A rule or the Content-Type names this message type, but no imported .desc defines it, so fields show as numbers. Import the descriptor set in Tools → Protobuf.";
+
+/* MARK: Reverse Proxy */
+"common.reverseProxy" = "Reverse Proxy";
+"menu.reverseProxy" = "Reverse Proxy…";
+"inspector.viaInlet" = "Via";
+"inlet.title" = "Reverse Proxy";
+"inlet.pointClient" = "Point a client at http://localhost:<local port>";
+"inlet.enabled" = "Enabled";
+"inlet.enabledColumn" = "Enabled";
+"inlet.newRule" = "New Entry";
+"inlet.newRuleTitle" = "New Entry";
+"inlet.editRuleTitle" = "Edit Entry";
+"inlet.order" = "#";
+"inlet.namePlaceholder" = "Untitled";
+"inlet.filterPlaceholder" = "Filter by name, upstream or port";
+"inlet.count" = "%lld entries";
+"inlet.empty" = "No entries yet. An entry opens a local port and forwards it to a fixed upstream.";
+"inlet.noMatches" = "No entries match this filter.";
+"inlet.clearFilters" = "Clear Filter";
+"inlet.enableRule" = "Enable Entry";
+"inlet.disableRule" = "Disable Entry";
+"inlet.listener" = "Local Listener";
+"inlet.localPort" = "Local Port";
+"inlet.localPortPlaceholder" = "Automatic";
+"inlet.localPortHelp" = "The port your client dials. Leave it automatic to let ProxyMaxx pick a free one.";
+"inlet.upstream" = "Upstream";
+"inlet.scheme" = "Scheme";
+"inlet.schemeHelp" = "https wraps the upstream connection in TLS. The client's own scheme is independent: http:// and https:// both reach this listener.";
+"inlet.host" = "Remote Host";
+"inlet.hostPlaceholder" = "example.com";
+"inlet.port" = "Remote Port";
+"inlet.clientHost" = "Host Header";
+"inlet.preserved" = "Preserved";
+"inlet.rewritten" = "Upstream";
+"inlet.keepClientHost" = "Preserve Host in Header fields";
+"inlet.keepClientHostHelp" = "The upstream sees the Host the client sent. Use it only when the server routes on that name; otherwise it can reject the request.";
+"inlet.automaticPort" = "Automatic";
+"inlet.invalidPort" = "The local port must be between 1024 and 65535, or left empty for automatic.";
+"inlet.invalidUpstream" = "An entry needs a remote host and a port between 1 and 65535.";
+"inlet.portConflict" = "Port %@ is already used by another entry.";
+"inlet.help" = "The client dials the local port as an origin server; ProxyMaxx forwards to the upstream and captures the exchange. Map Local, Map Remote and the Allow/Block lists still apply.";

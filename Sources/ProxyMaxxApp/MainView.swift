@@ -71,6 +71,9 @@ struct MainView: View {
         .sheet(isPresented: $model.showMapRemoteWindow) {
             MapRemoteView(rules: model.ruleStore) { model.applyRules() }
         }
+        .sheet(isPresented: $model.showInletWindow) {
+            InletView(rules: model.ruleStore) { model.applyRules() }
+        }
         .sheet(isPresented: $model.showDiffWindow) {
             DiffView(flows: flows, seed: model.diffSeed)
         }
@@ -462,6 +465,7 @@ struct MainView: View {
             Button { showSSLProxying = true } label: { Label("common.sslProxying", systemImage: "lock.shield") }
             Button { model.showMapLocalWindow = true } label: { Label("common.mapLocal", systemImage: "doc.badge.gearshape") }
             Button { model.showMapRemoteWindow = true } label: { Label("common.mapRemote", systemImage: "arrow.triangle.swap") }
+            Button { model.showInletWindow = true } label: { Label("common.reverseProxy", systemImage: "arrow.left.arrow.right") }
             Button { model.showBlockListWindow = true } label: { Label("common.blockList", systemImage: "hand.raised") }
             Button { model.showDiffWindow = true } label: { Label("common.diff", systemImage: "square.split.2x1") }
             Button { model.composeSeed = nil; model.showComposeWindow = true } label: {

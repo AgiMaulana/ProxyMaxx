@@ -214,6 +214,16 @@ enum Help {
 
       proxymaxx-cli rules map-local list | get <id> | create <url> | update <id> | delete <id>
                                     | enable [<id>] | disable [<id>]
+      proxymaxx-cli rules reverse-proxy list | get <id> | create <host:port> | update <id>
+                                    | delete <id> | enable [<id>] | disable [<id>]
+      proxymaxx-cli reverse-proxy on | off
+                           A Reverse Proxy entry opens a local port and forwards it to a
+                           fixed upstream, so a client that cannot use a proxy is pointed
+                           at http://localhost:<local port> instead. Fields: --local-port N
+                           (0 = automatic), --host, --port, --scheme http|https,
+                           --preserve-host BOOL, --name, --enabled. A positional upstream
+                           accepts host:port or scheme://host[:port]. The exchange is
+                           captured like proxied traffic, so Map Local and the rest apply.
       proxymaxx-cli rules ssl-proxying list | create --list include|exclude --pattern P
                                     | delete --list include|exclude --pattern P
                                     | enable | disable
@@ -502,6 +512,72 @@ enum MapRemoteJSON {
             touched = true
         }
         if touched { rule.destination = destination }
+    }
+}
+
+/// Convert an `InletRule` into the flat JSON object the `rules reverse-proxy` commands
+/// read and write.
+///
+/// Field names follow `proxymaxx-cli` where the concepts line up (`enabled`, `name`,
+/// `local_port`, `host`, `port`, `preserve_host`); `scheme` is explicit here because a
+/// ProxyMaxx entry states it rather than inferring it from the port.
+enum InletJSON {
+    static func object(_ rule: InletRule) -> [String: Any] {
+        [
+            "id": rule.id.uuidString,
+            "name": rule.name,
+            "enabled": rule.isEnabled,
+            "local_port": rule.localPort,
+            "host": rule.upstreamHost,
+            "port": rule.upstreamPort,
+            "scheme": rule.upstreamScheme,
+            "preserve_host": rule.keepsClientHost,
+        ]
+    }
+
+    /// Apply the changed fields of a JSON object onto a rule. Unknown keys are ignored so
+    /// a payload written for the shipped CLI still loads the fields both tools share.
+    static func apply(_ object: [String: Any], to rule: inout InletRule) throws {
+        if let name = object["name"] as? String { rule.name = name }
+        if let enabled = object["enabled"] as? Bool { rule.isEnabled = enabled }
+        if let localPort = object["local_port"] as? Int {
+            guard (0...65535).contains(localPort) else {
+                throw CLIError("local_port must be 0 (automatic) or 1–65535")
+            }
+            rule.localPort = localPort
+        }
+        if let host = object["host"] as? String { rule.upstreamHost = host.trimmingCharacters(in: .whitespaces) }
+        if let scheme = object["scheme"] as? String { rule.upstreamScheme = InletRule.normalizeScheme(scheme) }
+        if let port = object["port"] as? Int {
+            guard (1...65535).contains(port) else { throw CLIError("port must be between 1 and 65535") }
+            rule.upstreamPort = port
+        }
+        if let preserve = object["preserve_host"] as? Bool { rule.keepsClientHost = preserve }
+    }
+
+    /// Parse `host:port`, `scheme://host[:port]` or a bare host.
+    ///
+    /// The scheme is explicit when written; otherwise port 443 means https and anything
+    /// else means http, which is the mapping the Reverse Proxy editor shows.
+    static func parseUpstream(_ value: String) -> InletRule {
+        var text = value.trimmingCharacters(in: .whitespaces)
+        var scheme: String?
+        if let separator = text.range(of: "://") {
+            scheme = InletRule.normalizeScheme(String(text[text.startIndex..<separator.lowerBound]))
+            text = String(text[separator.upperBound...])
+        }
+        var host = text
+        var port: Int?
+        if let colon = text.lastIndex(of: ":"), let parsed = Int(text[text.index(after: colon)...]) {
+            host = String(text[..<colon])
+            port = parsed
+        }
+        let resolvedScheme = scheme ?? ((port ?? 443) == 443 ? "https" : "http")
+        return InletRule(
+            upstreamHost: host,
+            upstreamPort: port ?? InletRule.defaultPort(forScheme: resolvedScheme),
+            upstreamScheme: resolvedScheme
+        )
     }
 }
 

@@ -131,6 +131,11 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
     /// owns the engine, and a handler simply stops working if it goes away.
     private weak var engine: ProxyEngine?
     private var tunnel: (host: String, port: Int)?
+    /// Set when this connection came in through a Reverse Proxy listener: the target is
+    /// the entry's upstream, not anything the request itself names.
+    private let inlet: InletBinding?
+    /// True when that listener terminated TLS, which only labels the captured flow.
+    private let inletIsTLS: Bool
     private var requestHead: HTTPRequestHead?
     private var bodyBuffer: ByteBuffer?
     private var bodyBytes = 0
@@ -141,7 +146,16 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
 
     private let clientApp: ClientApp?
 
-    init(engine: ProxyEngine, tunnel: (host: String, port: Int)?, clientApp: ClientApp?) {
+    /// `inlet` is set only for a Reverse Proxy connection, where every request is
+    /// forwarded to the entry's upstream whatever authority it names.
+    init(
+        engine: ProxyEngine,
+        tunnel: (host: String, port: Int)? = nil,
+        inlet: InletBinding? = nil,
+        clientApp: ClientApp?
+    ) {
+        self.inlet = inlet
+        self.inletIsTLS = inlet?.rule.usesTLS ?? false
         self.engine = engine
         self.tunnel = tunnel
         self.clientApp = clientApp
@@ -271,8 +285,25 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         }
         let channel = context.channel
 
+        // What the client asked for. On a Reverse Proxy listener that is the local
+        // address it dialled, taken from the `Host` header; the upstream is a separate
+        // target, so the captured flow still describes the request the app made.
         let resolved: ResolvedTarget
-        if let tunnel {
+        if let inlet {
+            let scheme = inletIsTLS ? "https" : "http"
+            let hostHeader = head.headers.first(name: "Host") ?? ""
+            let (host, port) = TargetParser.parseHostPort(
+                hostHeader.isEmpty ? "127.0.0.1:\(inlet.localPort)" : hostHeader,
+                defaultPort: inletIsTLS ? 443 : 80
+            )
+            resolved = ResolvedTarget(
+                scheme: scheme,
+                host: host,
+                port: port,
+                path: head.uri.isEmpty ? "/" : head.uri,
+                isIntercepted: inletIsTLS
+            )
+        } else if let tunnel {
             resolved = ResolvedTarget(scheme: "https", host: tunnel.host, port: tunnel.port, path: head.uri, isIntercepted: true)
         } else if let target = TargetParser.resolveProxyTarget(head) {
             resolved = target
@@ -327,7 +358,21 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         // A Map Remote match does not answer the request: it swaps the origin the dial
         // below reaches, so the same exchange is made against another host.
         var dialTarget = resolved
+        // A Reverse Proxy request is dialled against the entry's upstream, whatever
+        // authority the client used. Map Remote can still send it somewhere else.
         var keepsOriginalHost = false
+        if let inlet {
+            let rule = inlet.rule
+            dialTarget = ResolvedTarget(
+                scheme: rule.upstreamScheme,
+                host: rule.upstreamHost,
+                port: rule.upstreamPort,
+                path: resolved.path,
+                isIntercepted: resolved.isIntercepted
+            )
+            keepsOriginalHost = rule.keepsClientHost
+            recorder.markInlet("\(rule.displayName) → \(rule.upstreamDescription)")
+        }
         if let verdict = engine.resolution(for: request) {
             switch verdict {
             case .served(let resolution):

@@ -84,6 +84,10 @@ final class FlowRecorder: @unchecked Sendable {
     /// Record that a Map Remote rule redirected this request, naming the rule and the
     /// origin it was dialled against. Called before the upstream connect, so a flow that
     /// later fails still says where it was sent.
+    func markInlet(_ description: String) {
+        mutate { $0.inletSource = description }
+    }
+
     func markRemapped(_ resolution: MapRemoteResolution) {
         mutate { flow in
             flow.remappedBy = resolution.ruleName

@@ -28,6 +28,10 @@ enum FlowFormat {
         var remapped: Bool
         var remappedBy: String?
         var remappedTo: String?
+        /// True when the request arrived through a Reverse Proxy listener, naming the
+        /// entry and upstream in `inletSource`.
+        var inlet: Bool
+        var inletSource: String?
         var durationMs: Double?
         var requestBytes: Int
         var responseBytes: Int
@@ -85,6 +89,8 @@ enum FlowFormat {
             remapped: flow.isRemapped,
             remappedBy: flow.remappedBy,
             remappedTo: flow.remappedTo,
+            inlet: flow.isInlet,
+            inletSource: flow.inletSource,
             durationMs: flow.timing.total.map { ($0 * 1000).rounded() },
             requestBytes: flow.requestBytes,
             responseBytes: flow.responseBytes,

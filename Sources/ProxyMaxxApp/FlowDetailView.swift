@@ -300,6 +300,9 @@ struct FlowDetailView: View {
                 if let target = flow.remappedTo {
                     keyValueTable([("inspector.remappedTo", target)])
                 }
+                if let inlet = flow.inletSource {
+                    keyValueTable([("inspector.viaInlet", inlet)])
+                }
                 headersSection("inspector.responseHeaders", response.headers)
                 bodySection(
                     "inspector.responseBody",

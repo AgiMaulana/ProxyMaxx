@@ -20,6 +20,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
     /// Protobuf decoding rules and whether the decoder runs at all.
     public var isProtobufEnabled: Bool
     public var protobufRules: [ProtobufRule]
+    /// Reverse Proxy entries (local listener → fixed upstream) and the master switch.
+    public var isInletEnabled: Bool
+    public var inletRules: [InletRule]
 
     public init(
         isSSLProxyingEnabled: Bool = true,
@@ -34,7 +37,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
         isMapRemoteEnabled: Bool = true,
         mapRemoteRules: [MapRemoteRule] = [],
         isProtobufEnabled: Bool = false,
-        protobufRules: [ProtobufRule] = []
+        protobufRules: [ProtobufRule] = [],
+        isInletEnabled: Bool = true,
+        inletRules: [InletRule] = []
     ) {
         self.isSSLProxyingEnabled = isSSLProxyingEnabled
         self.sslProxyingPolicy = sslProxyingPolicy
@@ -49,6 +54,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         self.mapRemoteRules = mapRemoteRules
         self.isProtobufEnabled = isProtobufEnabled
         self.protobufRules = protobufRules
+        self.isInletEnabled = isInletEnabled
+        self.inletRules = inletRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -65,6 +72,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         case mapRemoteRules
         case isProtobufEnabled
         case protobufRules
+        case isInletEnabled
+        case inletRules
     }
 
     /// Existing ordinary rules survive upgrades; imported ownership is optional.
@@ -87,6 +96,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         mapRemoteRules = try container.decodeIfPresent([MapRemoteRule].self, forKey: .mapRemoteRules) ?? []
         isProtobufEnabled = try container.decodeIfPresent(Bool.self, forKey: .isProtobufEnabled) ?? false
         protobufRules = try container.decodeIfPresent([ProtobufRule].self, forKey: .protobufRules) ?? []
+        isInletEnabled = try container.decodeIfPresent(Bool.self, forKey: .isInletEnabled) ?? true
+        inletRules = try container.decodeIfPresent([InletRule].self, forKey: .inletRules) ?? []
     }
 
     /// Read a rule file, falling back to defaults when it is missing or corrupt.

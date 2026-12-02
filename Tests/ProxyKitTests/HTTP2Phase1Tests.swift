@@ -53,12 +53,12 @@ final class HTTP2Phase1Tests: XCTestCase {
 
     func testClientHelloParsesALPNOffersInClientOrder() {
         let hello = Self.makeClientHello(alpnProtocols: ["h2", "http/1.1"])
-        XCTAssertEqual(ClientHello.inspect(hello), .complete(protocols: ["h2", "http/1.1"]))
+        XCTAssertEqual(ClientHello.inspect(hello), .complete(protocols: ["h2", "http/1.1"], serverName: nil))
     }
 
     func testClientHelloWithoutALPNExtensionReportsNoOffer() {
         let hello = Self.makeClientHello(alpnProtocols: nil)
-        XCTAssertEqual(ClientHello.inspect(hello), .complete(protocols: []))
+        XCTAssertEqual(ClientHello.inspect(hello), .complete(protocols: [], serverName: nil))
     }
 
     func testClientHelloSpanningTwoRecordsParses() {
@@ -78,7 +78,7 @@ final class HTTP2Phase1Tests: XCTestCase {
 
         var combined = first
         combined.writeBuffer(&second)
-        XCTAssertEqual(ClientHello.inspect(combined), .complete(protocols: ["h2"]))
+        XCTAssertEqual(ClientHello.inspect(combined), .complete(protocols: ["h2"], serverName: nil))
     }
 
     func testRecordThatIsNotAClientHelloIsRejected() {
