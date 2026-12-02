@@ -142,6 +142,8 @@ public enum CommandIPC {
         public let dnsRule: DnsRule?
         /// `add`/`update` for the Reverse Proxy entries: the entry to insert or replace.
         public let inletRule: InletRule?
+        /// `add`/`update` for the Network Throttling list: the rule to insert or replace.
+        public let throttlingRule: ThrottlingRule?
         /// Selector for `remove`, `enable`, `disable`; first present field wins.
         public let targetID: String?
         public let targetName: String?
@@ -170,6 +172,7 @@ public enum CommandIPC {
             mapRemoteRule: MapRemoteRule? = nil,
             dnsRule: DnsRule? = nil,
             inletRule: InletRule? = nil,
+            throttlingRule: ThrottlingRule? = nil,
             targetID: String? = nil,
             targetName: String? = nil,
             targetURL: String? = nil,
@@ -190,6 +193,7 @@ public enum CommandIPC {
             self.mapRemoteRule = mapRemoteRule
             self.dnsRule = dnsRule
             self.inletRule = inletRule
+            self.throttlingRule = throttlingRule
             self.targetID = targetID
             self.targetName = targetName
             self.targetURL = targetURL
@@ -227,6 +231,12 @@ public enum CommandIPC {
         public let inletRule: InletRule?
         /// The Reverse Proxy entries a `list` request answered with, in list order.
         public let inletRules: [InletRule]?
+        /// The Network Throttling rule an `add` or `update` inserted or replaced.
+        public let throttlingRule: ThrottlingRule?
+        /// The Network Throttling rules a `list` request answered with, in list order.
+        public let throttlingRules: [ThrottlingRule]?
+        /// Whether the Network Throttling master switch is on.
+        public let isThrottlingEnabled: Bool?
         public let applied: Int?
         public let bundles: [MapLocalBundle]?
         public let bundle: MapLocalBundle?
@@ -246,6 +256,9 @@ public enum CommandIPC {
             dnsRules: [DnsRule]? = nil,
             inletRule: InletRule? = nil,
             inletRules: [InletRule]? = nil,
+            throttlingRule: ThrottlingRule? = nil,
+            throttlingRules: [ThrottlingRule]? = nil,
+            isThrottlingEnabled: Bool? = nil,
             applied: Int? = nil,
             bundles: [MapLocalBundle]? = nil,
             bundle: MapLocalBundle? = nil,
@@ -264,6 +277,9 @@ public enum CommandIPC {
             self.dnsRules = dnsRules
             self.inletRule = inletRule
             self.inletRules = inletRules
+            self.throttlingRule = throttlingRule
+            self.throttlingRules = throttlingRules
+            self.isThrottlingEnabled = isThrottlingEnabled
             self.applied = applied
             self.bundles = bundles
             self.bundle = bundle

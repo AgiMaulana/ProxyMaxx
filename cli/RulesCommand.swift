@@ -13,7 +13,7 @@ enum RulesCommand {
     /// Tools with a working rule set behind them.
     static let supportedTools = [
         "map-local", "map-remote", "ssl-proxying", "block-list", "allow-list",
-        "protobuf", "reverse-proxy", "dns-spoofing",
+        "protobuf", "reverse-proxy", "dns-spoofing", "throttling",
     ]
     /// Every tool the shipped CLI names, so an agent gets the same vocabulary here and a
     /// precise "not in this build" instead of "unknown command" for the rest.
@@ -21,14 +21,22 @@ enum RulesCommand {
         "breakpoint", "scripting", "network-condition",
     ]
 
+    /// The shipped CLI calls this tool `network-condition`; this build ships it as
+    /// `throttling`. Either name resolves to the same list, so an agent written against
+    /// one vocabulary keeps working against the other.
+    static func canonicalTool(_ tool: String) -> String {
+        tool == "network-condition" ? "throttling" : tool
+    }
+
     static func run(_ arguments: Arguments) async throws {
-        guard let tool = arguments.positional.first else {
+        guard let rawTool = arguments.positional.first else {
             throw CLIError("rules needs a tool", hint: knownTools.joined(separator: "|"))
         }
-        guard knownTools.contains(tool) else {
-            throw CLIError("unknown tool '\(tool)'", hint: knownTools.joined(separator: "|"))
+        let tool = canonicalTool(rawTool)
+        guard knownTools.contains(rawTool) else {
+            throw CLIError("unknown tool '\(rawTool)'", hint: knownTools.joined(separator: "|"))
         }
-        let body = arguments.after(tool)
+        let body = arguments.after(rawTool)
         guard let action = body.positional.first else {
             throw CLIError("rules \(tool) needs an action (list|get|create|update|delete|enable|disable)")
         }
@@ -39,7 +47,7 @@ enum RulesCommand {
                 tool: tool,
                 action: action,
                 code: "unsupported",
-                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy, dns-spoofing and ssl-proxying are implemented."
+                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy, dns-spoofing, throttling and ssl-proxying are implemented."
             )
         }
         switch tool {
@@ -48,6 +56,7 @@ enum RulesCommand {
         case "protobuf": try await protobuf(action: action, arguments: rest)
         case "reverse-proxy": try await inlet(action: action, arguments: rest)
         case "dns-spoofing": try await dnsSpoofing(action: action, arguments: rest)
+        case "throttling": try await throttling(action: action, arguments: rest)
         case "block-list": try await blockList(tool: tool, list: .block, action: action, arguments: rest)
         case "allow-list": try await blockList(tool: tool, list: .allow, action: action, arguments: rest)
         default: try await sslProxying(action: action, arguments: rest)
@@ -1134,10 +1143,191 @@ enum RulesCommand {
         if let target = arguments.value("target") { rule.targetHost = target.trimmingCharacters(in: .whitespaces) }
     }
 
+    // MARK: - Network Throttling
+
+    private static func throttling(action: String, arguments: Arguments) async throws {
+        switch action {
+        case "list": try await listThrottling(arguments)
+        case "get": try await getThrottling(arguments)
+        case "create": try await createThrottling(arguments)
+        case "update": try await updateThrottling(arguments)
+        case "delete": try await deleteThrottling(arguments)
+        case "enable": try await setThrottlingEnabled(arguments, enabled: true)
+        case "disable": try await setThrottlingEnabled(arguments, enabled: false)
+        default:
+            throw CLIError("throttling has no '\(action)' action", hint: "list|get|create|update|delete|enable|disable")
+        }
+    }
+
+    /// The rules and the master switch, from the app when it owns the engine and from the
+    /// rule file otherwise — the same transport the other tools use.
+    private static func throttlingSnapshot(_ arguments: Arguments) async throws -> (rules: [ThrottlingRule], enabled: Bool) {
+        guard RuleCommand.appOwned(for: arguments) else {
+            let file = try RuleCommand.loadRulesFile(RuleCommand.resolveRulesFile(arguments))
+            return (file.throttlingRules, file.isThrottlingEnabled)
+        }
+        guard let result = try await RuleCommand.deliver(.listBundles, tool: "throttling"),
+              let rules = result.throttlingRules else {
+            throw CLIError("the GUI app did not return its live Network Throttling rules")
+        }
+        return (rules, result.isThrottlingEnabled ?? true)
+    }
+
+    private static func listThrottling(_ arguments: Arguments) async throws {
+        let snapshot = try await throttlingSnapshot(arguments)
+        var rules = snapshot.rules
+        if let only = try boolValue(arguments, "enabled") {
+            rules = rules.filter { $0.isEnabled == only }
+        }
+        RulesEnvelope.emit(
+            tool: "throttling",
+            action: "list",
+            data: ["enabled": snapshot.enabled, "rules": rules.map(ThrottlingJSON.object)]
+        )
+    }
+
+    private static func getThrottling(_ arguments: Arguments) async throws {
+        let snapshot = try await throttlingSnapshot(arguments)
+        guard let id = idArgument(arguments),
+              let rule = snapshot.rules.first(where: { $0.id == id })
+        else {
+            RulesEnvelope.fail(tool: "throttling", action: "get", code: "not_found", message: "no rule with that id")
+        }
+        RulesEnvelope.emit(tool: "throttling", action: "get", data: ThrottlingJSON.object(rule))
+    }
+
+    private static func createThrottling(_ arguments: Arguments) async throws {
+        var rule = ThrottlingRule()
+        if let input = arguments.value("input") {
+            try ThrottlingJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        // A positional URL is the one-stop form: `rules throttling create 'cdn.example.com/*' --download-kbps 500`.
+        if let url = arguments.positional.first { rule.url = url }
+        try applyThrottlingFlags(arguments, to: &rule)
+
+        guard !rule.url.trimmingCharacters(in: .whitespaces).isEmpty else {
+            RulesEnvelope.fail(
+                tool: "throttling", action: "create", code: "invalid_input",
+                message: "create needs a URL pattern, e.g. `rules throttling create 'cdn.example.com/*' --download-kbps 500 --latency 200`"
+            )
+        }
+        guard !rule.profile.isPassthrough else {
+            RulesEnvelope.fail(
+                tool: "throttling", action: "create", code: "invalid_input",
+                message: "a rule that limits nothing changes nothing; set --download-kbps, --upload-kbps or --latency"
+            )
+        }
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.add, throttlingRule: rule, tool: "throttling")?.throttlingRule ?? rule
+        } else {
+            let url = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(url)
+            file.throttlingRules.append(rule)
+            try file.write(to: url)
+        }
+        RulesEnvelope.emit(tool: "throttling", action: "create", data: ThrottlingJSON.object(rule))
+    }
+
+    private static func updateThrottling(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "throttling", action: "update", code: "invalid_input", message: "update needs a rule id")
+        }
+        let path = RuleCommand.resolveRulesFile(arguments)
+        let snapshot = try await throttlingSnapshot(arguments)
+        guard var rule = snapshot.rules.first(where: { $0.id == id }) else {
+            RulesEnvelope.fail(tool: "throttling", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+        }
+        if let input = arguments.value("input") {
+            try ThrottlingJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        try applyThrottlingFlags(arguments, to: &rule)
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.update, throttlingRule: rule, tool: "throttling")?.throttlingRule ?? rule
+        } else {
+            var file = try RuleCommand.loadRulesFile(path)
+            guard let index = file.throttlingRules.firstIndex(where: { $0.id == id }) else {
+                RulesEnvelope.fail(tool: "throttling", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+            }
+            file.throttlingRules[index] = rule
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "throttling", action: "update", data: ThrottlingJSON.object(rule))
+    }
+
+    private static func deleteThrottling(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "throttling", action: "delete", code: "invalid_input", message: "delete needs a rule id")
+        }
+        if RuleCommand.appOwned(for: arguments) {
+            _ = try await RuleCommand.deliver(
+                .remove, target: RuleCommand.Selector(id: id, name: nil, url: nil), tool: "throttling"
+            )
+        } else {
+            let path = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(path)
+            file.throttlingRules.removeAll { $0.id == id }
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "throttling", action: "delete", data: ["id": id.uuidString])
+    }
+
+    /// With an id, flip one rule; without one, flip the tool's master switch.
+    private static func setThrottlingEnabled(_ arguments: Arguments, enabled: Bool) async throws {
+        if let id = idArgument(arguments) {
+            if RuleCommand.appOwned(for: arguments) {
+                _ = try await RuleCommand.deliver(
+                    enabled ? .enable : .disable,
+                    target: RuleCommand.Selector(id: id, name: nil, url: nil),
+                    tool: "throttling"
+                )
+            } else {
+                let path = RuleCommand.resolveRulesFile(arguments)
+                var file = try RuleCommand.loadRulesFile(path)
+                guard let index = file.throttlingRules.firstIndex(where: { $0.id == id }) else {
+                    RulesEnvelope.fail(tool: "throttling", action: enabled ? "enable" : "disable", code: "not_found", message: "no rule with id \(id.uuidString)")
+                }
+                file.throttlingRules[index].isEnabled = enabled
+                try file.write(to: path)
+            }
+            RulesEnvelope.emit(tool: "throttling", action: enabled ? "enable" : "disable", data: ["id": id.uuidString, "enabled": enabled])
+            return
+        }
+        try await setToolSwitch(fileTool: "throttling", enabled: enabled, arguments: arguments)
+        RulesEnvelope.emit(tool: "throttling", action: enabled ? "enable" : "disable", data: ["enabled": enabled])
+    }
+
+    private static func applyThrottlingFlags(_ arguments: Arguments, to rule: inout ThrottlingRule) throws {
+        if let name = arguments.value("name") { rule.name = name }
+        if let method = arguments.value("method") { rule.method = MethodMatch(method) }
+        if let match = arguments.value("match") {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let enabled = try boolValue(arguments, "enabled") { rule.isEnabled = enabled }
+        if let include = try boolValue(arguments, "include-subpaths") { rule.includePath = include }
+        if let url = arguments.value("url") { rule.url = url }
+
+        if let kbps = arguments.value("download-kbps").flatMap(Int.init) {
+            guard kbps >= 0 else { throw CLIError("--download-kbps must be zero or more") }
+            rule.profile.downBytesPerSecond = ThrottlingProfile.bytesPerSecond(fromKbps: kbps)
+        }
+        if let kbps = arguments.value("upload-kbps").flatMap(Int.init) {
+            guard kbps >= 0 else { throw CLIError("--upload-kbps must be zero or more") }
+            rule.profile.upBytesPerSecond = ThrottlingProfile.bytesPerSecond(fromKbps: kbps)
+        }
+        if let latency = arguments.value("latency").flatMap(Int.init) {
+            guard latency >= 0 else { throw CLIError("--latency must be zero or more milliseconds") }
+            rule.profile.latencyMilliseconds = latency
+        }
+    }
+
     // MARK: - SSL Proxying
 
-    private static func sslProxying(action: String, arguments: Arguments) async throws {
-        switch action {
+    private static func sslProxying(action: String, arguments: Arguments) async throws {        switch action {
         case "list": try listSSLProxying(arguments)
         case "create", "update": try await mutateSSLProxying(arguments, action: action, add: true)
         case "delete": try await mutateSSLProxying(arguments, action: action, add: false)
@@ -1207,6 +1397,7 @@ enum RulesCommand {
             case "map-remote": file.isMapRemoteEnabled = enabled
             case "reverse-proxy": file.isInletEnabled = enabled
             case "dns-spoofing": file.isDnsSpoofingEnabled = enabled
+            case "throttling": file.isThrottlingEnabled = enabled
             default: file.isSSLProxyingEnabled = enabled
             }
             try file.write(to: path)

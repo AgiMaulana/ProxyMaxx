@@ -48,6 +48,7 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 | Map Remote | Yes | Pro | Yes | Yes | Addon |
 | Reverse Proxy | Yes | Pro | Yes | Yes | Yes |
 | DNS Spoofing | Yes | Addon | Yes | Yes | Addon |
+| Network Throttling | Yes | Pro | Yes | Yes | Addon |
 | Breakpoints | Planned | Yes | Yes | Yes | Yes |
 | Mock responses | Yes (Local Override) | Pro | Yes | Yes | Addon |
 | Allow/Block list | Yes | Pro | Yes | Yes | Addon |
@@ -299,6 +300,34 @@ or another name — so `api.example.com` can land on a local build or a test box
 - Managed in the **DNS Spoofing** window (⇧⌘Y) or headless with `proxymaxx-cli rules
   dns-spoofing` and `proxymaxx-cli dns-spoofing on|off`.
 
+### Network Throttling
+
+Slow matched traffic down to a link you choose, so a page that feels fine on a fast
+connection is tested the way a user on a train will meet it.
+
+- A **rule** names a URL pattern and the link a match travels over: a **download** rate, an
+  **upload** rate, and a **latency** paid before the first byte. A zero rate means no limit
+  for that direction, so a rule can slow downloads without touching uploads.
+- Rules match the same way Map Remote and the Allow/Block lists do — method, match style
+  and path — and the first match wins in list order. Presets (**Slow 3G**, **Fast 3G**,
+  **DSL**, **Wi-Fi**) fill in the three values.
+- **Throttling is not a verdict.** It shapes how fast a forwarded exchange moves and never
+  decides whether the request is sent, so a throttled request still goes through Map Local,
+  Map Remote, Allow and Block exactly as it would unthrottled.
+- The rate is a real token bucket: a rule that says 20 KB/s makes a 40 KB body take two
+  seconds, not one, and the body is split into chunks so the rate is observable between
+  them. A WebSocket upgrade is never paced — after a `101` the connection stops being
+  request/response.
+- **Coverage.** HTTP/1.1 exchanges, both directions, are paced. An h2 stream the proxy
+  answers from its own dial (a Map Remote match, or an h2 client leg dialling an h1
+  origin) is paced the same way. A **decoded h2 tunnel** stream that crosses the proxy
+  frame-for-frame between two h2 legs is captured but not paced: it has no byte-level
+  seam to insert a rate into, so a rule applies to it only once it is remapped. This is
+  the one known gap, and it is a capture-path limitation rather than a rule one.
+- Managed in the **Network Throttling** window (⇧⌘T) or headless with
+  `proxymaxx-cli rules throttling` and `proxymaxx-cli throttling on|off`. The shipped CLI's
+  `network-condition` name is accepted as the same tool.
+
 ### Diff
 
 Compare two captured exchanges side by side — two flows from the session, two entries
@@ -389,11 +418,9 @@ Not yet implemented, ordered by how contained the change is.
 
 **Cross-cutting — touches every transport surface:**
 
-2. **Network Throttling** — needs per-stream ordered pacing on HTTP/1.1 and on h2, where
-   frames for one stream cannot be delayed out of order.
-3. **Scripting (JavaScriptCore)** — a bridge on each surface: HTTP/1.1, the h2 relay, the
+2. **Scripting (JavaScriptCore)** — a bridge on each surface: HTTP/1.1, the h2 relay, the
    h2 client leg and WebSocket frames.
-4. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
+3. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
    held exchanges.
 
 The order follows blast radius. A `Contained` item needs no knowledge of the NIO
@@ -622,7 +649,8 @@ Sources/
   ClientKit     Per-connection process attribution, app identity and icon lookup
   CertKit       Root CA and per-host leaf generation, caching, on-disk storage
   RuleKit       Wildcard matching, MatchingRule, SSLProxyingPolicy, Map Local and Map Remote
-                rules, Allow/Block rules, Reverse Proxy entries, RuleStore
+                rules, Allow/Block rules, Reverse Proxy entries, Network Throttling
+                rules, RuleStore
   ProxyKit      NIO proxy engine: CONNECT, TLS MITM, opaque relay, HTTP/2 decode, flow recording
   SystemKit     networksetup system proxy, certificate trust, the browser bridge
   CodeGenKit    request code generation (Copy as cURL)

@@ -26,6 +26,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
     /// DNS Spoofing rules (match a host, dial another address) and the master switch.
     public var isDnsSpoofingEnabled: Bool
     public var dnsRules: [DnsRule]
+    /// Network Throttling rules (per-URL rate and latency) and the master switch.
+    public var isThrottlingEnabled: Bool
+    public var throttlingRules: [ThrottlingRule]
 
     public init(
         isSSLProxyingEnabled: Bool = true,
@@ -44,7 +47,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
         isInletEnabled: Bool = true,
         inletRules: [InletRule] = [],
         isDnsSpoofingEnabled: Bool = true,
-        dnsRules: [DnsRule] = []
+        dnsRules: [DnsRule] = [],
+        isThrottlingEnabled: Bool = true,
+        throttlingRules: [ThrottlingRule] = []
     ) {
         self.isSSLProxyingEnabled = isSSLProxyingEnabled
         self.sslProxyingPolicy = sslProxyingPolicy
@@ -63,6 +68,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         self.inletRules = inletRules
         self.isDnsSpoofingEnabled = isDnsSpoofingEnabled
         self.dnsRules = dnsRules
+        self.isThrottlingEnabled = isThrottlingEnabled
+        self.throttlingRules = throttlingRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -83,6 +90,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         case inletRules
         case isDnsSpoofingEnabled
         case dnsRules
+        case isThrottlingEnabled
+        case throttlingRules
     }
 
     /// Existing ordinary rules survive upgrades; imported ownership is optional.
@@ -109,6 +118,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         inletRules = try container.decodeIfPresent([InletRule].self, forKey: .inletRules) ?? []
         isDnsSpoofingEnabled = try container.decodeIfPresent(Bool.self, forKey: .isDnsSpoofingEnabled) ?? true
         dnsRules = try container.decodeIfPresent([DnsRule].self, forKey: .dnsRules) ?? []
+        isThrottlingEnabled = try container.decodeIfPresent(Bool.self, forKey: .isThrottlingEnabled) ?? true
+        throttlingRules = try container.decodeIfPresent([ThrottlingRule].self, forKey: .throttlingRules) ?? []
     }
 
     /// Read a rule file, falling back to defaults when it is missing or corrupt.

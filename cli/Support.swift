@@ -238,6 +238,16 @@ enum Help {
       proxymaxx-cli rules ssl-proxying list | create --list include|exclude --pattern P
                                     | delete --list include|exclude --pattern P
                                     | enable | disable
+      proxymaxx-cli rules throttling  list | get <id> | create <url> | update <id>
+                                    | delete <id> | enable [<id>] | disable [<id>]
+      proxymaxx-cli throttling on | off
+                            Slow matched traffic to a simulated link. Fields: --download-kbps N,
+                            --upload-kbps N (empty or 0 = no limit), --latency N (milliseconds
+                            added before the first byte), plus the shared --name --method
+                            --match --include-subpaths --enabled. Throttling shapes how fast a
+                            forwarded exchange moves; it never decides whether the request is
+                            sent, so Map Local, Map Remote and the Allow/Block lists still
+                            apply. `network-condition` is accepted as the same tool.
                            JSON rule surface mirroring the shipped `proxymaxx-cli`, with the
                            same envelope: {"api_version":1,"ok":…,"tool":…,"action":…,…}.
                            map-local create/update take --path [--kind file|directory]
@@ -630,6 +640,57 @@ enum DnsJSON {
         }
         if let target = object["target"] as? String {
             rule.targetHost = target.trimmingCharacters(in: .whitespaces)
+        }
+    }
+}
+
+/// Network Throttling rules as JSON: the shape an agent reads and writes.
+///
+/// The rates are bytes per second, matching the rule file and the pacer. A person thinking
+/// in kbps or Mbps can ask for those units on the flags (`--download-kbps`), so the JSON
+/// stays the one unambiguous representation while the flags stay readable.
+enum ThrottlingJSON {
+    static func object(_ rule: ThrottlingRule) -> [String: Any] {
+        [
+            "id": rule.id.uuidString,
+            "name": rule.name,
+            "enabled": rule.isEnabled,
+            "method": rule.method.displayName,
+            "url": rule.url,
+            "match": rule.matchStyle.rawValue,
+            "include_subpaths": rule.includePath,
+            "download_bytes_per_second": rule.profile.downBytesPerSecond,
+            "upload_bytes_per_second": rule.profile.upBytesPerSecond,
+            "latency_ms": rule.profile.latencyMilliseconds,
+            "summary": rule.profile.displaySummary,
+        ]
+    }
+
+    /// Apply the changed fields of a JSON object onto a rule. Unknown keys are ignored so a
+    /// payload written for another tool still loads the fields they share.
+    static func apply(_ object: [String: Any], to rule: inout ThrottlingRule) throws {
+        if let name = object["name"] as? String { rule.name = name }
+        if let enabled = object["enabled"] as? Bool { rule.isEnabled = enabled }
+        if let method = object["method"] as? String { rule.method = MethodMatch(method) }
+        if let url = object["url"] as? String { rule.url = url }
+        if let match = object["match"] as? String {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
+        if let down = object["download_bytes_per_second"] as? Int {
+            guard down >= 0 else { throw CLIError("download_bytes_per_second must be zero or more") }
+            rule.profile.downBytesPerSecond = down
+        }
+        if let up = object["upload_bytes_per_second"] as? Int {
+            guard up >= 0 else { throw CLIError("upload_bytes_per_second must be zero or more") }
+            rule.profile.upBytesPerSecond = up
+        }
+        if let latency = object["latency_ms"] as? Int {
+            guard latency >= 0 else { throw CLIError("latency_ms must be zero or more") }
+            rule.profile.latencyMilliseconds = latency
         }
     }
 }

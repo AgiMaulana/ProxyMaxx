@@ -62,6 +62,9 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         var upstream: Channel?
         /// The raw TCP target a CONNECT tunnel dials; nil for request streams.
         var tunnelTarget: (host: String, port: Int)?
+        /// The Network Throttling profile that matched this stream, if any. Applied by
+        /// `UpstreamH1ToH2Relay` as it turns the h1 response into DATA frames.
+        var throttle: ThrottlingResolution?
 
         init(recorder: FlowRecorder?, resolved: ResolvedTarget?) {
             self.recorder = recorder
@@ -289,6 +292,9 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         )
 
         var stream = Stream(recorder: recorder, resolved: resolved)
+        // Throttling is orthogonal to the verdict: it is resolved beside it, so a locally
+        // served or blocked answer is never paced and a forwarded one always is.
+        stream.throttle = engine.throttleResolution(for: request)
         if let verdict = engine.resolution(for: request) {
             switch verdict {
             case .served(let resolution):
@@ -359,6 +365,7 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
                             recorder: recorder,
                             engine: engine,
                             host: resolved.host,
+                            throttle: stream.throttle,
                             onEnded: { [weak self] in
                                 channel.eventLoop.execute { self?.completeStream(streamID) }
                             }
@@ -708,6 +715,19 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
     /// Hops the stream's retirement back to the client leg's handler.
     private let onEnded: () -> Void
     private var finished = false
+    /// The throttling profile that matched this stream, if any. Pacing happens on the
+    /// client leg's loop, where the DATA frames are written and the bucket lives.
+    private let throttle: ThrottlingResolution?
+    /// The bucket's rate state. Only touched on the client leg's loop.
+    private var bucket: TokenBucket?
+    /// The latency hold is paid once, on the head, so a slow link's delay is not charged
+    /// again for every frame.
+    private var latencyApplied = false
+    /// Frames that arrived while a paced write was in flight, oldest first.
+    private var pending: [HTTP2Frame.FramePayload] = []
+    private var isPacingPending = false
+    /// The pending wake-up for a paced write, cancelled if the stream dies first.
+    private var scheduledWrite: Scheduled<Void>?
 
     init(
         clientChannel: Channel,
@@ -715,6 +735,7 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
         recorder: FlowRecorder,
         engine: ProxyEngine?,
         host: String,
+        throttle: ThrottlingResolution? = nil,
         onEnded: @escaping () -> Void
     ) {
         self.clientChannel = clientChannel
@@ -722,6 +743,7 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
         self.recorder = recorder
         self.engine = engine
         self.host = host
+        self.throttle = throttle
         self.onEnded = onEnded
     }
 
@@ -751,15 +773,16 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
                 if HTTP2ForbiddenHeaders.contains(name) { continue }
                 block.add(name: name, value: header.value)
             }
-            write(.headers(.init(headers: block, endStream: false)))
+            enqueue(.headers(.init(headers: block, endStream: false)))
 
         case .body(let buffer):
             recorder.appendResponseBody(buffer.data)
-            write(.data(.init(data: .byteBuffer(buffer), endStream: false)))
+            enqueue(.data(.init(data: .byteBuffer(buffer), endStream: false)))
 
         case .end(let trailers):
             guard !finished else { return }
             finished = true
+            var finalPayload: HTTP2Frame.FramePayload
             if let trailers, trailers.count > 0 {
                 var block = HPACKHeaders()
                 for header in trailers {
@@ -768,17 +791,36 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
                     block.add(name: name, value: header.value)
                 }
                 recorder.appendResponseTrailers(FlowKit.HTTPHeaders(nio: trailers))
-                write(.headers(.init(headers: block, endStream: true)))
+                finalPayload = .headers(.init(headers: block, endStream: true))
             } else {
                 // An empty DATA frame with END_STREAM closes the stream cleanly for
                 // every response shape, including 204 and HEAD.
-                write(.data(.init(data: .byteBuffer(clientChannel.allocator.buffer(capacity: 0)), endStream: true)))
+                finalPayload = .data(.init(data: .byteBuffer(clientChannel.allocator.buffer(capacity: 0)), endStream: true))
             }
             recorder.complete()
-            onEnded()
-            context.close(promise: nil)
+            if throttleApplies {
+                // The end frame and the drain bookkeeping must be queued together: if the
+                // frame drained first the queue would look empty with nothing left to
+                // signal the close. `onEnded`, the stream retirement and the upstream
+                // close all wait until the last frame is out.
+                clientChannel.eventLoop.execute {
+                    self.awaitingDrain = true
+                    self.pendingContext = context
+                    self.pending.append(finalPayload)
+                    self.drainOnClientLoop()
+                }
+            } else {
+                enqueue(finalPayload)
+                onEnded()
+                context.close(promise: nil)
+            }
         }
     }
+
+    /// True once the response's end has been read but its last frame has not yet gone.
+    private var awaitingDrain = false
+    /// The upstream context to close once the last frame is out.
+    private var pendingContext: ChannelHandlerContext?
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         guard !finished else {
@@ -792,23 +834,140 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        // Whatever the pacing queue still holds belongs to a stream that will never be
+        // read from again; drop it and its pending wake-up so nothing fires on a loop
+        // that is shutting down.
+        clientChannel.eventLoop.execute {
+            self.scheduledWrite?.cancel()
+            self.scheduledWrite = nil
+            self.pending.removeAll()
+        }
         guard !finished else { return }
         finished = true
         fail("upstream closed before the response completed")
     }
 
+    // MARK: - Pacing
+
+    /// Hand a frame to the pacing queue. Without a profile it goes out at once; with one
+    /// it waits its turn behind the frames before it.
+    ///
+    /// The queue and the bucket live on the client leg's loop, so every frame — paced or
+    /// not — is enqueued there. The handler itself runs on the upstream's loop and never
+    /// touches the queue from it.
+    private func enqueue(_ payload: HTTP2Frame.FramePayload) {
+        guard throttleApplies else {
+            // No profile: write straight through on the caller's loop, as before.
+            write(payload)
+            return
+        }
+        clientChannel.eventLoop.execute {
+            self.pending.append(payload)
+            self.drainOnClientLoop()
+        }
+    }
+
+    private var throttleApplies: Bool {
+        guard let throttle else { return false }
+        return !throttle.profile.isPassthrough
+    }
+
+    /// Runs on the client leg's loop, where the bucket and the queue live.
+    private func drainOnClientLoop() {
+        guard !isPacingPending else { return }
+        guard let throttle else {
+            // No profile: every queued frame goes out at once, then the end bookkeeping.
+            let all = pending
+            pending.removeAll()
+            for payload in all { write(payload) }
+            deliverEndIfReady()
+            return
+        }
+        guard !pending.isEmpty else {
+            deliverEndIfReady()
+            return
+        }
+
+        if bucket == nil {
+            bucket = TokenBucket(
+                downBytesPerSecond: throttle.profile.downBytesPerSecond,
+                upBytesPerSecond: throttle.profile.upBytesPerSecond,
+                eventLoop: clientChannel.eventLoop
+            )
+        }
+
+        // The latency hold is paid once, before the head goes out.
+        if !latencyApplied && throttle.profile.hasLatency {
+            latencyApplied = true
+            isPacingPending = true
+            scheduledWrite = clientChannel.eventLoop.scheduleTask(
+                in: .milliseconds(Int64(throttle.profile.latencyMilliseconds))
+            ) {
+                self.bucket?.resetClock()
+                self.isPacingPending = false
+                self.drainOnClientLoop()
+            }
+            return
+        }
+
+        let payload = pending.removeFirst()
+        // Only DATA frames carry a body; a header block or an empty end frame costs
+        // nothing and should not wait for tokens the way a body legitimately does.
+        var bytes = 0
+        if case .data(let data) = payload, case .byteBuffer(let buffer) = data.data {
+            bytes = buffer.readableBytes
+        }
+        let delay = bucket?.delayForWriting(bytes, direction: .download) ?? .nanoseconds(0)
+
+        if delay.nanoseconds > 0 {
+            isPacingPending = true
+            scheduledWrite = clientChannel.eventLoop.scheduleTask(in: delay) {
+                self.isPacingPending = false
+                self.write(payload)
+                self.drainOnClientLoop()
+            }
+        } else {
+            write(payload)
+            drainOnClientLoop()
+        }
+    }
+
+    /// Close the upstream once the response's last frame is out.
+    private func deliverEndIfReady() {
+        guard awaitingDrain else { return }
+        awaitingDrain = false
+        onEnded()
+        // `pendingContext` belongs to the upstream channel, whose loop is not this one;
+        // closing it must hop back there rather than touch it from the client leg.
+        if let context = pendingContext {
+            context.eventLoop.execute { context.close(promise: nil) }
+        }
+        pendingContext = nil
+    }
+
+    // MARK: - Lifetime
+
     private func fail(_ message: String) {
         recorder.fail(message)
-        reset()
+        // The queue, the bucket and the scheduled wake-up all live on the client leg's
+        // loop; tearing them down from the upstream's loop would race them.
+        clientChannel.eventLoop.execute { self.reset() }
     }
 
     private func reset() {
+        scheduledWrite?.cancel()
+        scheduledWrite = nil
+        pending.removeAll()
+        awaitingDrain = false
+        pendingContext = nil
         let promise = clientChannel.eventLoop.makePromise(of: Void.self)
         promise.futureResult.whenFailure { _ in }
         clientChannel.writeAndFlush(NIOAny(HTTP2Frame(streamID: streamID, payload: .rstStream(.internalError))), promise: promise)
         onEnded()
     }
 
+    /// Write one frame to the client leg. Safe from either loop: NIO's `write` is
+    /// thread-safe, and the promise is only used for diagnostics.
     private func write(_ payload: HTTP2Frame.FramePayload) {
         let promise = clientChannel.eventLoop.makePromise(of: Void.self)
         // A response racing the client's cancel is contained here — NIOHTTP2Handler

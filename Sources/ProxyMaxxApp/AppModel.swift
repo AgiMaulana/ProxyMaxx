@@ -436,6 +436,8 @@ final class AppModel: ObservableObject {
     @Published var showInletWindow = false
     /// The DNS Spoofing window. Held here so both the menu and the toolbar can open it.
     @Published var showDnsWindow = false
+    /// The Network Throttling window: per-URL rate and latency simulation.
+    @Published var showThrottlingWindow = false
     /// The Diff window, with the flow the table handed over as its left side.
     @Published var showDiffWindow = false
     @Published var diffSeed: Flow?
@@ -794,6 +796,7 @@ final class AppModel: ObservableObject {
         engine?.mapRemoteRules = ruleStore.effectiveMapRemoteRules
         engine?.inletRules = ruleStore.effectiveInletRules
         engine?.dnsRules = ruleStore.effectiveDnsRules
+        engine?.throttlingRules = ruleStore.effectiveThrottlingRules
     }
 
     func mapFlowToMapLocal(_ flow: Flow) {
@@ -1898,6 +1901,11 @@ final class AppModel: ObservableObject {
                 ruleStore.addMapRemoteRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, mapRemoteRule: rule)
             }
+            // A rule carried in `throttlingRule` belongs to the Network Throttling list.
+            if let rule = message.throttlingRule, message.tool == "throttling" {
+                ruleStore.addThrottlingRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, throttlingRule: rule)
+            }
             // A rule carried in `blockRule` belongs to whichever list `tool` names.
             if let blockRule = message.blockRule, let list = blockList(message.tool) {
                 ruleStore.addBlockRule(blockRule, to: list)
@@ -1932,6 +1940,13 @@ final class AppModel: ObservableObject {
                 ruleStore.updateMapRemoteRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, mapRemoteRule: rule)
             }
+            if let rule = message.throttlingRule, message.tool == "throttling" {
+                guard ruleStore.throttlingRules.contains(where: { $0.id == rule.id }) else {
+                    return fail("no rule with id \(rule.id.uuidString)")
+                }
+                ruleStore.updateThrottlingRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, throttlingRule: rule)
+            }
             if let blockRule = message.blockRule, let list = blockList(message.tool) {
                 guard ruleStore.blockRules(list).contains(where: { $0.id == blockRule.id }) else {
                     return fail("no rule with id \(blockRule.id.uuidString)")
@@ -1962,6 +1977,12 @@ final class AppModel: ObservableObject {
                 let ids = Set(matchingMapRemoteIndices(message).map { ruleStore.mapRemoteRules[$0].id })
                 guard !ids.isEmpty else { return fail("no rule matches the selector") }
                 ruleStore.removeMapRemoteRules(ids: ids)
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
+            if message.tool == "throttling" {
+                let ids = Set(matchingThrottlingIndices(message).map { ruleStore.throttlingRules[$0].id })
+                guard !ids.isEmpty else { return fail("no rule matches the selector") }
+                ruleStore.removeThrottlingRules(ids: ids)
                 return CommandIPC.Result(id: message.id, ok: true)
             }
             if let list = blockList(message.tool) {
@@ -2003,6 +2024,16 @@ final class AppModel: ObservableObject {
                     var rule = ruleStore.mapRemoteRules[index]
                     rule.isEnabled = enabled
                     ruleStore.updateMapRemoteRule(rule)
+                }
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
+            if message.tool == "throttling" {
+                let indices = matchingThrottlingIndices(message)
+                guard !indices.isEmpty else { return fail("no rule matches the selector") }
+                for index in indices {
+                    var rule = ruleStore.throttlingRules[index]
+                    rule.isEnabled = enabled
+                    ruleStore.updateThrottlingRule(rule)
                 }
                 return CommandIPC.Result(id: message.id, ok: true)
             }
@@ -2052,6 +2083,8 @@ final class AppModel: ObservableObject {
                 ruleStore.isInletEnabled = enabled
             case "dns-spoofing":
                 ruleStore.isDnsSpoofingEnabled = enabled
+            case "throttling":
+                ruleStore.isThrottlingEnabled = enabled
             default:
                 return fail("this build has no tool named '\(tool)'")
             }
@@ -2127,6 +2160,13 @@ final class AppModel: ObservableObject {
             if message.tool == "reverse-proxy" {
                 return CommandIPC.Result(id: message.id, ok: true, inletRules: ruleStore.inletRules)
             }
+            if message.tool == "throttling" {
+                return CommandIPC.Result(
+                    id: message.id, ok: true,
+                    throttlingRules: ruleStore.throttlingRules,
+                    isThrottlingEnabled: ruleStore.isThrottlingEnabled
+                )
+            }
             if let list = blockList(message.tool) {
                 return CommandIPC.Result(id: message.id, ok: true, blockRules: ruleStore.blockRules(list))
             }
@@ -2151,6 +2191,18 @@ final class AppModel: ObservableObject {
     private func matchingMapRemoteIndices(_ message: CommandIPC.Message) -> [Int] {
         ruleStore.mapRemoteRules.indices.filter { index in
             let rule = ruleStore.mapRemoteRules[index]
+            if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
+            if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            if let url = message.targetURL, rule.url.caseInsensitiveCompare(url) == .orderedSame { return true }
+            return false
+        }
+    }
+
+    /// The indices of the Network Throttling rules a selector names, mirroring
+    /// `matchingMapRemoteIndices`.
+    private func matchingThrottlingIndices(_ message: CommandIPC.Message) -> [Int] {
+        ruleStore.throttlingRules.indices.filter { index in
+            let rule = ruleStore.throttlingRules[index]
             if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
             if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
             if let url = message.targetURL, rule.url.caseInsensitiveCompare(url) == .orderedSame { return true }
