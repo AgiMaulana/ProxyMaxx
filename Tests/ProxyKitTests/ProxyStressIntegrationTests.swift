@@ -35,6 +35,7 @@ final class ProxyStressIntegrationTests: XCTestCase {
                 defer { group.leave() }
                 for req in 0..<requestsPerWorker {
                     let process = Process()
+                    process.environment = curlEnvironment()
                     process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
                     process.arguments = [
                         "-sS",

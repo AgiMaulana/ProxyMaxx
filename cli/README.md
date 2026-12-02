@@ -412,8 +412,10 @@ Certificates and transfer:
 ```sh
 proxymaxx-cli cert status | install | uninstall | export --out PATH
 proxymaxx-cli android devices
-proxymaxx-cli android prepare [--serial S] [--mode auto|google-apis|manual]
-                              [--magisk|--no-magisk] [--include-physical]
+proxymaxx-cli android install [--serial S] [--mode auto|google-apis|play-magisk|manual]
+                              [--magisk] [--no-magisk] [--certificate-only]
+                              [--include-physical]
+proxymaxx-cli android status  [--serial S]
 proxymaxx-cli android revert  [--serial S] [--magisk|--no-magisk] [--include-physical]
 proxymaxx-cli export --output PATH [--mode all|enabledRules]
 proxymaxx-cli import --input  PATH [--mode append|override]
@@ -423,43 +425,68 @@ Short options (`-o`, `-i`, `-m`) work alongside the long ones.
 
 ## Android setup
 
-`android prepare` is the CLI form of the app's one-click emulator guide: it installs the
+`android install` is the CLI form of the app's one-click emulator guide: it installs the
 root CA as a system certificate, configures interception, and installs and launches the
 tunnel app. It runs the same bundled installer script with the same arguments, so a device
-prepared here is indistinguishable from one prepared in the window.
+prepared here is indistinguishable from one prepared in the window. `prepare` is the same
+command.
 
 ```sh
-# The tunnel reaches the proxy over SOCKS5, so give the engine a SOCKS listener.
-proxymaxx-cli serve --detach --socks-port 8989
+# From a clean state: one command starts the engine if none runs, then sets up the device.
+proxymaxx-cli android install --serial emulator-5554
 
-# Pick the first emulator (or name one) and prepare it. Logs go to stderr.
-proxymaxx-cli android prepare
-proxymaxx-cli android prepare --serial emulator-5554 --mode auto
+# A Google Play AVD needs Magisk consent on the command line; the GUI toggle is not read.
+proxymaxx-cli android install --serial emulator-5554 --magisk
+
+# After a reboot the system CA is gone; reinstall only the certificate.
+proxymaxx-cli android install --serial emulator-5554 --magisk --certificate-only
+
+# Is the CA trusted, is the proxy set, is the tunnel installed? Read-only.
+proxymaxx-cli android status --serial emulator-5554
 
 # Undo: clear the proxy, remove the certificate and tunnel, restore a Magisk AVD.
 proxymaxx-cli android revert --serial emulator-5554
 ```
 
-`prepare` targets the first emulator when `--serial` is omitted, else the first attached
-device, the same choice the guide makes. It needs a running engine (the app's or
-`serve`'s), because the tunnel and the device proxy point at it; with no engine it fails
-with the command to start one. When the tunnel APK is bundled, the engine must also have a
-SOCKS5 listener, since the installer skips the device's HTTP proxy in that case. A build
-without the tunnel APK still installs the certificate and sets the HTTP proxy. A real phone
-is only changed with `--include-physical`, even when `--serial` names it.
+`install` targets the first emulator when `--serial` is omitted, else the first attached
+device, the same choice the guide makes. It starts a detached engine when none is running,
+so it works from a clean state and also succeeds from inside the running app.
+`--certificate-only` assumes the proxy and tunnel are already in place and reinstalls just
+the CA. When the tunnel APK is bundled, the engine must also have a SOCKS5 listener, which
+the command does not add to an engine it did not start. A build without the tunnel APK
+still installs the certificate and sets the HTTP proxy. A real phone is only changed with
+`--include-physical`, even when `--serial` names it.
 
 The route matches the guide:
 
 | `--mode` | What runs |
 |----------|-----------|
-| `auto` (default) | `adb root` on a Google APIs image; the bundled Magisk route on a Play AVD when `--magisk` is allowed |
+| `auto` (default) | `adb root` on a Google APIs image; the bundled Magisk route on a Play AVD only when `--magisk` is given |
 | `google-apis` | Only the `adb root` path; an unrootable AVD is reported, never patched |
+| `play-magisk` | Same as `auto` with `--magisk` implied |
 | `manual` | Prints the exact installer command in `commandLine`; touches nothing |
 
-`--magisk` is on by default, matching the app's toggle; `--no-magisk` restricts the run to
-`adb root`. Revert uses `--no-magisk` the same way, skipping the Magisk restore. Each
-command prints one JSON object (`action`, `ok`, `serial`, ports, `magisk`, `tunnel`, `log`)
-and streams the installer's own log to stderr with a `[proxymaxx-cli] android:` prefix.
+Magisk is never enabled implicitly: a headless run must state `--magisk` (or
+`--mode play-magisk`), and the app's stored consent is not read. `--no-magisk` is accepted
+and states the refusal outright. Revert restores a Magisk session unless `--no-magisk`
+is given. Each command prints one JSON object (`action`, `ok`, `serial`, ports, `magisk`,
+`tunnel`, `log`) and streams the installer's own log to stderr with a
+`[proxymaxx-cli] android:` prefix.
+
+While the installer runs, `install` prints one NDJSON object per step transition — the
+same six steps the app's screen shows, in the order the script runs them:
+
+```json
+{"state":"running","step":"Checking for devices"}
+{"state":"done","step":"Checking for devices"}
+{"state":"running","step":"Installing the certificate"}
+{"state":"done","step":"Installing the certificate"}
+{"state":"running","step":"Setting the proxy"}
+...
+{"state":"failed","step":"Installing the certificate"}
+```
+
+A `❌` line closes the running step as `failed`, and the command exits non-zero.
 
 ## JSON envelope
 

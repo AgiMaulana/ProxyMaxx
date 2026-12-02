@@ -599,6 +599,7 @@ final class HTTP2EngineInteropTests: XCTestCase {
 
     private static func runCurl(_ arguments: [String]) throws -> CurlResult {
         let process = Process()
+        process.environment = curlEnvironment()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
         process.arguments = arguments
         let pipe = Pipe()

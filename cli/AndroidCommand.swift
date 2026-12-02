@@ -9,26 +9,28 @@ enum AndroidCommand {
     static func run(_ arguments: Arguments) async throws {
         guard let action = arguments.positional.first else {
             throw CLIError(
-                "android needs an action (devices|prepare|revert)",
-                hint: "proxymaxx-cli android devices, then `proxymaxx-cli android prepare`"
+                "android needs an action (devices|install|status|prepare|revert)",
+                hint: "proxymaxx-cli android install"
             )
         }
         let body = arguments.after(action)
         switch action {
         case "devices":
             try devices()
-        case "prepare":
-            try await prepare(body)
+        case "install", "prepare":
+            try await install(body)
+        case "status":
+            try status(body)
         case "revert":
             try await revert(body)
         default:
-            throw CLIError("unknown android action '\(action)'", hint: "devices|prepare|revert")
+            throw CLIError("unknown android action '\(action)'", hint: "devices|install|status|prepare|revert")
         }
     }
 
     // MARK: - Actions
 
-    /// `android devices`: what `prepare` can target, in the same JSON shape everywhere.
+    /// `android devices`: what `install` can target, in the same JSON shape everywhere.
     private static func devices() throws {
         try requireADB()
         let listed = AndroidToolchain.devices().map { device -> [String: Any] in
@@ -42,11 +44,40 @@ enum AndroidCommand {
         print(json(["action": "devices", "ok": true, "devices": listed]))
     }
 
-    /// `android prepare`: certificate, interception and tunnel in one run.
-    private static func prepare(_ arguments: Arguments) async throws {
-        let mode = try installMode(arguments)
+    /// `android status`: is the CA trusted, is the proxy set, is the tunnel there.
+    /// Read-only; changes nothing on the device and needs no engine.
+    private static func status(_ arguments: Arguments) throws {
+        let device = try selectDevice(arguments)
+        let authority = try? CertificateStorage.loadOrCreate()
+        let certificateName = authority.flatMap {
+            AndroidCertificateProbe.systemStoreFileName(forPEMCertificate: $0.certificatePEM)
+        }
+        print(json([
+            "action": "status",
+            "ok": true,
+            "serial": device.serial,
+            "emulator": device.isEmulator,
+            "certificate": authority?.commonName ?? NSNull(),
+            "certificateFileName": certificateName ?? NSNull(),
+            "certificateTrusted": certificateName
+                .flatMap { AndroidCertificateProbe.systemStoreHasCertificate(serial: device.serial, fileName: $0) }
+                .map { $0 as Any } ?? NSNull(),
+            "proxy": AndroidToolchain.httpProxy(serial: device.serial) ?? NSNull(),
+            "tunnelInstalled": AndroidCertificateProbe.tunnelInstalled(serial: device.serial).map { $0 as Any } ?? NSNull(),
+        ]))
+    }
+
+    /// `android install`: certificate, interception and tunnel in one run.
+    ///
+    /// Also spelled `prepare`, which is what earlier releases called it. From a clean
+    /// state it starts the engine itself, so one command finishes the setup no matter
+    /// whether the GUI or a `serve` was already running.
+    private static func install(_ arguments: Arguments) async throws {
+        let (mode, forceMagisk) = try installMode(arguments)
         let paths = try installerPaths()
-        let enableMagisk = try magiskConsent(arguments)
+        let consent = try magiskConsent(arguments)
+        let enableMagisk = forceMagisk || consent
+        let certificateOnly = try boolValue(arguments, "certificate-only") ?? false
         let includePhysical = try boolValue(arguments, "include-physical") ?? false
         let authority = try CertificateStorage.loadOrCreate()
         let owner = ProxyRegistry.read()
@@ -79,63 +110,84 @@ enum AndroidCommand {
 
         let device = try selectDevice(arguments)
         try requirePhysicalConsent(device, includePhysical: includePhysical)
-
-        // The tunnel and the device proxy both point at a live engine. Without one this
-        // would install a certificate and a tunnel with nowhere to connect.
-        guard let owner else {
-            throw CLIError(
-                "no proxy is running, so the emulator would have nothing to connect to",
-                hint: "start one first: proxymaxx-cli serve --detach --socks-port 8989"
-            )
+        // A certificate-only repair is for a device already set up; the engine only has
+        // to exist because its CA is the one being restored.
+        let needsEngine = !certificateOnly
+        var engine = owner
+        var startedEngine = false
+        if needsEngine, engine == nil {
+            note("no proxy is running; starting one")
+            engine = try DetachedServe.launch(["serve", "--detach", "--socks-port", "8989"], announce: false)
+            startedEngine = true
+        }
+        guard let engine else {
+            throw CLIError("the CA could not be loaded")
+        }
+        // An engine this command started exists only to be used by the install; leaving it
+        // behind after a failed attempt would keep a port open and a system proxy set.
+        let stopStartedEngineIfFailed: (String) -> Never = { message in
+            if startedEngine {
+                _ = try? StopCommand.run(Arguments(["force"]))
+            }
+            fail(message)
         }
         // With the tunnel installed the script skips the device's HTTP proxy, so an
         // engine without SOCKS5 would leave the device unable to reach the proxy.
-        if paths.tunnelAPK != nil, owner.socksPort == nil {
+        if needsEngine, paths.tunnelAPK != nil, engine.socksPort == nil {
             throw CLIError(
                 "the running proxy has no SOCKS5 listener for the tunnel to use",
-                hint: "stop it and start again with one: proxymaxx-cli serve --detach --socks-port 8989"
+                hint: "stop it and start again with one: proxymaxx-cli stop && proxymaxx-cli serve --detach --socks-port 8989"
             )
         }
 
         let request = AndroidInstallRequest(
             mode: mode,
             host: AndroidToolchain.hostAddress(forEmulator: device.isEmulator),
-            httpPort: owner.httpPort,
-            socksPort: owner.socksPort ?? 8989,
+            httpPort: engine.httpPort,
+            socksPort: engine.socksPort ?? 8989,
             certificatePEM: authority.certificatePEM,
             includePhysical: includePhysical,
             enableMagisk: enableMagisk,
             serial: device.serial,
-            stateDirectory: AndroidInstaller.stateDirectory()
+            stateDirectory: AndroidInstaller.stateDirectory(),
+            certificateOnly: certificateOnly
         )
 
         let usedMagisk = mode != .googleAPIs && enableMagisk && paths.magisk != nil
-        let logURL = try await runInstaller(
-            request,
-            device: device,
-            engineOwner: owner.owner,
-            tunnel: paths.tunnelAPK != nil
-        )
+        let logURL: URL
+        do {
+            logURL = try await runInstaller(
+                request,
+                device: device,
+                engineOwner: engine.owner,
+                tunnel: !certificateOnly && paths.tunnelAPK != nil,
+                emitSteps: true
+            )
+        } catch {
+            let reason = (error as? CLIError)?.message ?? "\(error)"
+            stopStartedEngineIfFailed(
+                "\(reason) — hint: on a Google Play AVD, re-run with --magisk to consent to the bundled Magisk route"
+            )
+        }
         // The script warns and continues when `adb install` fails (a stale copy with a
         // different signature is the usual cause), so its exit status is not the answer.
-        if paths.tunnelAPK != nil, !logReportsTunnelInstalled(logURL) {
-            throw CLIError(
-                "the tunnel app did not install on \(device.displayName)",
-                hint: "a copy with a different signature may be installed; run `adb -s \(device.serial) uninstall com.proxymaxx.vpn` and retry"
+        if !certificateOnly, paths.tunnelAPK != nil, !logReportsTunnelInstalled(logURL) {
+            stopStartedEngineIfFailed(
+                "the tunnel app did not install on \(device.displayName) — hint: a copy with a different signature may be installed; run `adb -s \(device.serial) uninstall com.proxymaxx.vpn` and retry"
             )
         }
         print(json([
-            "action": "prepare",
+            "action": "install",
             "ok": true,
             "serial": device.serial,
             "emulator": device.isEmulator,
             "host": request.host,
             "httpPort": request.httpPort,
             "socksPort": request.socksPort,
-            "mode": mode.rawValue,
-            "engine": owner.owner.rawValue,
+            "mode": certificateOnly ? "certificate" : mode.rawValue,
+            "engine": engine.owner.rawValue,
             "magisk": usedMagisk,
-            "tunnel": paths.tunnelAPK != nil,
+            "tunnel": !certificateOnly && paths.tunnelAPK != nil,
             "certificate": authority.commonName,
             "log": logURL.path,
         ]))
@@ -146,7 +198,10 @@ enum AndroidCommand {
     private static func revert(_ arguments: Arguments) async throws {
         let device = try selectDevice(arguments)
         let paths = try installerPaths()
-        let enableMagisk = try magiskConsent(arguments)
+        let (_, forceMagisk) = try installMode(arguments)
+        // Restoring a patched boot is the undo of an install, so it runs unless refused:
+        // a stranded Magisk session is worse than a no-op helper.
+        let enableMagisk = forceMagisk || !arguments.has("no-magisk")
         let includePhysical = try boolValue(arguments, "include-physical") ?? false
         let authority = try? CertificateStorage.loadOrCreate()
         let owner = ProxyRegistry.read()
@@ -184,11 +239,16 @@ enum AndroidCommand {
 
     /// Run the installer and stream its log to stderr while it works. The script can spend
     /// minutes patching and cold-booting an AVD, so silence until it exits would look hung.
+    ///
+    /// With `emitSteps` each step's start and finish is printed to stdout as one NDJSON
+    /// object, matching the app's six-step progress bar, so an agent can follow the run
+    /// without parsing the human log.
     private static func runInstaller(
         _ request: AndroidInstallRequest,
         device: AndroidDevice,
         engineOwner: ProxyRegistryEntry.Owner?,
-        tunnel: Bool
+        tunnel: Bool,
+        emitSteps: Bool = false
     ) async throws -> URL {
         let logURL = request.stateDirectory.appendingPathComponent("run.log")
         try FileManager.default.createDirectory(
@@ -199,6 +259,8 @@ enum AndroidCommand {
 
         if request.mode == .revert {
             note("reverting \(device.displayName)")
+        } else if request.certificateOnly {
+            note("repairing the certificate on \(device.displayName)")
         } else {
             var details = "\(request.host):\(request.httpPort), socks \(request.socksPort)"
             if let engineOwner { details += ", engine \(engineOwner.rawValue)" }
@@ -208,13 +270,14 @@ enum AndroidCommand {
         note("running the Android installer; its log streams below")
 
         let finished = CompletionFlag()
+        let steps = emitSteps ? InstallStepPrinter() : nil
         let tail = Task.detached {
             var seen = 0
             while !finished.isSet {
-                seen = printNewLog(at: logURL, from: seen)
+                seen = printNewLog(at: logURL, from: seen, steps: steps)
                 try? await Task.sleep(for: .milliseconds(300))
             }
-            _ = printNewLog(at: logURL, from: seen)
+            _ = printNewLog(at: logURL, from: seen, steps: steps)
         }
 
         do {
@@ -230,51 +293,64 @@ enum AndroidCommand {
             )
         }
 
-        note("\(request.mode == .revert ? "revert" : "prepare") finished (log \(logURL.path))")
+        note("\(request.mode == .revert ? "revert" : "install") finished (log \(logURL.path))")
         return logURL
     }
 
     /// Print only the log text this process has not printed yet, so the tail can resume.
-    private static func printNewLog(at url: URL, from seen: Int) -> Int {
+    private static func printNewLog(at url: URL, from seen: Int, steps: InstallStepPrinter?) -> Int {
         guard let text = try? String(contentsOf: url, encoding: .utf8), text.count > seen else {
             return seen
         }
         for line in text.dropFirst(seen).split(separator: "\n", omittingEmptySubsequences: true) {
             note("android: \(line)")
+            steps?.consume(String(line))
         }
         return text.count
     }
 
     // MARK: - Arguments and resources
 
-    private static func installMode(_ arguments: Arguments) throws -> AndroidInstallMode {
+    /// The route, plus a `--magisk` that the user named explicitly.
+    ///
+    /// `--magisk` is consent in itself: the issue's gate is that a headless run must ask
+    /// for the Magisk route on the command line, never inherit it from the GUI's toggle.
+    private static func installMode(_ arguments: Arguments) throws -> (AndroidInstallMode, Bool) {
+        let forceMagisk = arguments.has("magisk") || arguments.has("enable-magisk")
+        let mode: AndroidInstallMode
         switch (arguments.value("mode") ?? "auto").lowercased() {
         case "auto", "automatic":
-            return .auto
+            mode = .auto
         case "google-apis", "googleapis", "adb-root":
-            return .googleAPIs
+            mode = .googleAPIs
         case "manual":
-            return .manual
+            mode = .manual
+        case "play-magisk", "magisk":
+            mode = .auto
+            return (.auto, true)
         case "revert":
             throw CLIError(
                 "--mode revert is the `android revert` action",
                 hint: "proxymaxx-cli android revert"
             )
         default:
-            throw CLIError("--mode must be auto, google-apis or manual")
+            throw CLIError("--mode must be auto, google-apis, play-magisk or manual")
         }
+        return (mode, forceMagisk)
     }
 
-    /// Magisk is on by default, matching the app's toggle, because that is what makes a
-    /// Google Play AVD work; `--no-magisk` restricts the run to the `adb root` route.
+    /// Magisk needs explicit consent on the command line. The app's toggle is not read:
+    /// a headless run must never patch an AVD because a GUI window happened to allow it.
+    /// `--no-magisk` is accepted so a shared script can state the refusal outright.
     private static func magiskConsent(_ arguments: Arguments) throws -> Bool {
         if arguments.has("no-magisk") {
-            guard !arguments.has("magisk") else {
+            guard !arguments.has("magisk"), !arguments.has("enable-magisk") else {
                 throw CLIError("--magisk and --no-magisk are mutually exclusive")
             }
             return false
         }
-        return try boolValue(arguments, "magisk") ?? true
+        // --magisk/--enable-magisk were already folded into installMode's result.
+        return try boolValue(arguments, "magisk") ?? false
     }
 
     /// The manual preview's target: the named device when attached, else the preferred
@@ -390,5 +466,21 @@ private final class CompletionFlag: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return value
+    }
+}
+
+/// Prints one NDJSON line per installer step transition, in log order.
+private final class InstallStepPrinter: @unchecked Sendable {
+    private var tracker = AndroidInstallStepTracker()
+    private let lock = NSLock()
+
+    func consume(_ line: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        for event in tracker.consume(line) {
+            let object: [String: Any] = ["step": event.step, "state": event.state]
+            guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { continue }
+            print(String(decoding: data, as: UTF8.self))
+        }
     }
 }

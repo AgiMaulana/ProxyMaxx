@@ -47,10 +47,10 @@ struct Arguments {
     }
 
     private static let booleanOptions: Set<String> = [
-        "activate", "detach", "dry-run", "errors-only", "fail-on-match", "follow", "force",
-        "h", "help", "host-only", "include-non-success", "include-physical", "json", "magisk", "no-magisk",
-        "open", "pem", "pinned", "print", "remove", "saved", "short", "text", "v", "version",
-        "via-proxy",
+        "activate", "certificate-only", "detach", "dry-run", "enable-magisk", "errors-only",
+        "fail-on-match", "follow", "force", "h", "help", "host-only", "include-non-success",
+        "include-physical", "json", "magisk", "no-magisk", "open", "pem", "pinned", "print",
+        "remove", "saved", "short", "text", "v", "version", "via-proxy",
     ]
 
     /// The option name behind a token, or nil when the token is a positional value.
@@ -280,16 +280,24 @@ enum Help {
       proxymaxx-cli cert status | cert install | cert uninstall | cert export --out PATH
 
       proxymaxx-cli android devices
-      proxymaxx-cli android prepare [--serial S] [--mode auto|google-apis|manual]
-                                   [--magisk|--no-magisk] [--include-physical]
-                           One-click emulator setup from the shell: install the root CA as a
-                           system certificate, point the device at the running proxy (or
-                           its tunnel), and install and launch the tunnel app. Uses
-                           `adb root` on Google APIs images; on a Google Play AVD the
-                           bundled, consent-based Magisk route does the rooting. Needs a
-                           running engine with a SOCKS5 listener when the tunnel APK is
-                           bundled. --mode manual prints the exact installer command and
-                           touches nothing.
+      proxymaxx-cli android install [--serial S] [--mode auto|google-apis|play-magisk|manual]
+                                    [--magisk] [--no-magisk] [--certificate-only]
+                                    [--include-physical]
+                           One-click emulator setup from the shell: start the proxy if none
+                           is running, install the root CA as a system certificate, point
+                           the device at the proxy (or its tunnel), and install and launch
+                           the tunnel app. Uses `adb root` on Google APIs images; on a
+                           Google Play AVD the bundled Magisk route runs only with
+                           `--magisk` (or `--mode play-magisk`), which is the consent the
+                           GUI's toggle would otherwise give. Prints one NDJSON step object
+                           per transition on stdout. `prepare` is the same command.
+                           --certificate-only reinstalls the CA after a reboot without
+                           touching the proxy or the tunnel. --mode manual prints the exact
+                           installer command and touches nothing.
+      proxymaxx-cli android status [--serial S]
+                           Print one JSON object: whether the CA is in the system store,
+                           the device's HTTP proxy, and whether the tunnel app is installed.
+                           Read-only; needs no engine.
       proxymaxx-cli android revert  [--serial S] [--magisk|--no-magisk]
                                     [--include-physical]
                            Clear the proxy, remove the certificate and tunnel app, and

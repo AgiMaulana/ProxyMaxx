@@ -113,12 +113,17 @@ bundled script with the same arguments as the guide, so a device prepared here l
 to one prepared in the window:
 
 ```sh
-# The tunnel reaches the proxy over SOCKS5, so give the engine a SOCKS listener first.
-proxymaxx-cli serve --detach --socks-port 8989
+# One command, from a clean state: starts the engine if none runs, then sets up the device.
+proxymaxx-cli android install --serial emulator-5554
 
-# Prepare an emulator (first one, or the serial you name).
-proxymaxx-cli android prepare --serial emulator-5554 --mode auto
-proxymaxx-cli android prepare --no-magisk
+# A Google Play AVD needs Magisk consent on the command line; the GUI toggle is not read.
+proxymaxx-cli android install --serial emulator-5554 --magisk
+
+# Reboot clears the system CA; reinstall just the certificate.
+proxymaxx-cli android install --serial emulator-5554 --magisk --certificate-only
+
+# Check state without changing anything.
+proxymaxx-cli android status --serial emulator-5554
 
 # Undo: clear the proxy, remove the certificate and tunnel, restore a Magisk AVD.
 proxymaxx-cli android revert --serial emulator-5554
@@ -126,9 +131,11 @@ proxymaxx-cli android revert --serial emulator-5554
 
 Run it from the app bundle (`/Applications/ProxyMaxx.app/Contents/Resources/proxymaxx-cli`) or
 bare `proxymaxx-cli` once it is on `PATH` (`proxymaxx-cli export`). `--mode manual` prints the
-exact installer command and touches nothing, and `android devices` lists what `prepare` can
-target. Output goes to stderr with a `[proxymaxx-cli]` prefix, and the full installer log is
-written to `~/Library/Application Support/ProxyMaxx/android/run.log`.
+exact installer command and touches nothing, and `android devices` lists what `install` can
+target. `prepare` is an alias for `install`. The installer log streams to stderr with a
+`[proxymaxx-cli]` prefix, each step transition is printed to stdout as one NDJSON object
+(`{"step":"Installing the certificate","state":"running"}`), and the full log is written to
+`~/Library/Application Support/ProxyMaxx/android/run.log`.
 
 ## Using UI automation tools with the tunnel up
 

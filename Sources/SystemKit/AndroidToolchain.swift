@@ -119,6 +119,22 @@ public enum AndroidToolchain {
         return result.output.trimmingCharacters(in: .whitespacesAndNewlines) == "0"
     }
 
+    /// The device's global HTTP proxy setting, or nil when nothing is set.
+    ///
+    /// Read-only. `settings get` prints the literal `null` for a cleared setting, which is
+    /// the same state as an empty string for the caller's purpose.
+    public static func httpProxy(serial: String) -> String? {
+        guard let adb = adbPath(), !serial.isEmpty,
+              let result = try? Shell.run(adb, ["-s", serial, "shell", "settings", "get", "global", "http_proxy"]),
+              result.succeeded else {
+            return nil
+        }
+        let value = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A cleared setting is `null` before anything set it and `:0` after the installer's
+        // revert; both mean no proxy, so neither is reported as one.
+        return value.isEmpty || value == "null" || value == ":0" ? nil : value
+    }
+
     /// Take root through `adb root` and report whether the shell ended up as root.
     ///
     /// `adb root` restarts adbd and leaves nothing behind, so it is safe to call before a

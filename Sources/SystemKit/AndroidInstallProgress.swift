@@ -63,4 +63,16 @@ public struct AndroidInstallProgress: Sendable, Equatable {
         default: return "android.emulator.phase.done"
         }
     }
+
+    /// The step name in English, for a headless caller that has no localization table.
+    public static func title(for step: Int) -> String {
+        switch step {
+        case 1: return "Checking for devices"
+        case 2: return "Setting the proxy"
+        case 3: return "Installing the certificate"
+        case 4: return "Installing the tunnel app"
+        case 5: return "Launching the tunnel app"
+        default: return "Finishing"
+        }
+    }
 }

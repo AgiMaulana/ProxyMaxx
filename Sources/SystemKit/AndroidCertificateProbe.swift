@@ -60,10 +60,12 @@ public enum AndroidCertificateProbe {
     /// device that was simply never configured.
     public static func tunnelInstalled(serial: String) -> Bool? {
         guard let adb = AndroidToolchain.adbPath(), !serial.isEmpty else { return nil }
-        guard let result = try? Shell.run(adb, ["-s", serial, "shell", "pm", "path", tunnelPackage]),
-              result.succeeded else {
+        guard let result = try? Shell.run(adb, ["-s", serial, "shell", "pm", "path", tunnelPackage]) else {
             return nil
         }
+        // `pm path` exits 1 for a package that is simply not installed, which is the
+        // answer, not a failure to ask.
+        if !result.succeeded { return result.status == 1 ? false : nil }
         return !result.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

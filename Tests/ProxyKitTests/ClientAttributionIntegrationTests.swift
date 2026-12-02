@@ -102,6 +102,7 @@ final class ClientAttributionIntegrationTests: XCTestCase {
             : ["--proxy", "http://127.0.0.1:\(port)"]
         let base = "\(tls ? "https" : "http")://127.0.0.1:\(originPort)/attribution"
         let process = Process()
+        process.environment = curlEnvironment()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
         process.arguments = ["-sS", "--max-time", "15", "--noproxy", "", "--cacert", caURL.path]
             + proxyArguments + ["\(base)/first", "\(base)/second"]
