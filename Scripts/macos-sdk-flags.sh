@@ -2,8 +2,9 @@
 #
 # Linker flags that make SwiftPM record the real macOS SDK version in the binary.
 #
-# Sourced, not executed: it defines MACOS_SDK_VERSION, MACOS_SDK_LINK_FLAGS, and
-# MACOS_ARCH_FLAGS, which every shipping `swift build` in this directory passes through.
+# Sourced, not executed: it defines MACOS_SDK_VERSION, MACOS_SDK_LINK_FLAGS,
+# MACOS_ARCH_FLAGS and MACOS_BUILD_SYSTEM_FLAGS, which every `swift build` in this
+# directory passes through.
 #
 # SwiftPM's build system links object files without `-platform_version`, so ld falls
 # back to the deployment target for the SDK version it writes into LC_BUILD_VERSION.
@@ -46,3 +47,10 @@ MACOS_ARCH_FLAGS=(
     --arch arm64
     --arch x86_64
 )
+
+# Pin the build system: newer toolchains default to `swiftbuild`, older ones (the macOS CI
+# image ships Swift 6.3) still default to the deprecated `xcode` one, and the two do not
+# accept the same linker flags. The Xcode system feeds `-Xlinker` straight into clang's
+# compile line, where `-platform_version` is an unknown argument, so the same script fails
+# on CI and passes here. Every `swift build` in this directory passes this flag.
+MACOS_BUILD_SYSTEM_FLAGS=(--build-system swiftbuild)
