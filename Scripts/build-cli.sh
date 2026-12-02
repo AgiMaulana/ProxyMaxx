@@ -23,11 +23,11 @@ cd "$ROOT"
 source "$ROOT/Scripts/macos-sdk-flags.sh"
 
 echo "==> Building proxymaxx-cli ($CONFIGURATION)"
-swift build --product proxymaxx-cli -c "$CONFIGURATION" "${MACOS_ARCH_FLAGS[@]}" "${MACOS_SDK_LINK_FLAGS[@]}"
+swift build --product proxymaxx-cli -c "$CONFIGURATION" "${MACOS_BUILD_SYSTEM_FLAGS[@]}" "${MACOS_ARCH_FLAGS[@]}" "${MACOS_SDK_LINK_FLAGS[@]}"
 
 # Ask SwiftPM for the path rather than reconstructing it: the build root can be
 # redirected (as this checkout does), so --show-bin-path is the only source of truth.
-BIN_PATH="$(swift build --product proxymaxx-cli -c "$CONFIGURATION" "${MACOS_ARCH_FLAGS[@]}" --show-bin-path)"
+BIN_PATH="$(swift build --product proxymaxx-cli -c "$CONFIGURATION" "${MACOS_BUILD_SYSTEM_FLAGS[@]}" "${MACOS_ARCH_FLAGS[@]}" --show-bin-path)"
 BINARY="$BIN_PATH/proxymaxx-cli"
 
 if [[ ! -x "$BINARY" ]]; then

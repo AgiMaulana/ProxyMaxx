@@ -47,8 +47,8 @@ echo "==> Building ($CONFIGURATION)"
 #
 # A fat build gets no dSYM from SwiftPM (it only writes one for single-arch builds), so the
 # `dsymutil` pass below produces them from the linked binary instead.
-swift build -c "$CONFIGURATION" -Xswiftc -g "${MACOS_ARCH_FLAGS[@]}" "${MACOS_SDK_LINK_FLAGS[@]}"
-BIN_PATH="$(swift build -c "$CONFIGURATION" "${MACOS_ARCH_FLAGS[@]}" --show-bin-path)"
+swift build -c "$CONFIGURATION" -Xswiftc -g "${MACOS_BUILD_SYSTEM_FLAGS[@]}" "${MACOS_ARCH_FLAGS[@]}" "${MACOS_SDK_LINK_FLAGS[@]}"
+BIN_PATH="$(swift build -c "$CONFIGURATION" "${MACOS_BUILD_SYSTEM_FLAGS[@]}" "${MACOS_ARCH_FLAGS[@]}" --show-bin-path)"
 
 # Companions are generated, never checked in. Staging them here rather than trusting a
 # leftover file in Resources/ is what keeps the bundle honest: a stale CLI or extension
