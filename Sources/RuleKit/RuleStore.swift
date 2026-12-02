@@ -42,6 +42,10 @@ public final class RuleStore: ObservableObject {
     /// exchange through the rule's profile.
     @Published public var throttlingRules: [ThrottlingRule] = []
     @Published public var isThrottlingEnabled: Bool = true
+    /// Scripting rules. Off by default: running user code over live traffic is opt-in,
+    /// the same way memory rewriting is in every proxy that offers it.
+    @Published public var scriptRules: [ScriptRule] = []
+    @Published public var isScriptingEnabled: Bool = false
 
     public let bundleStorageDirectory: URL
 
@@ -119,6 +123,8 @@ public final class RuleStore: ObservableObject {
         dnsRules = state.dnsRules
         isThrottlingEnabled = state.isThrottlingEnabled
         throttlingRules = state.throttlingRules
+        isScriptingEnabled = state.isScriptingEnabled
+        scriptRules = state.scriptRules
     }
 
     private func save() {
@@ -169,7 +175,9 @@ public final class RuleStore: ObservableObject {
             isDnsSpoofingEnabled: isDnsSpoofingEnabled,
             dnsRules: dnsRules,
             isThrottlingEnabled: isThrottlingEnabled,
-            throttlingRules: throttlingRules
+            throttlingRules: throttlingRules,
+            isScriptingEnabled: isScriptingEnabled,
+            scriptRules: scriptRules
         )
     }
 
@@ -495,6 +503,50 @@ public final class RuleStore: ObservableObject {
         let target = index + offset
         guard throttlingRules.indices.contains(target) else { return }
         throttlingRules.swapAt(index, target)
+    }
+
+    // MARK: - Scripting
+
+    /// The rules the proxy should run right now, in evaluation order.
+    public var effectiveScriptRules: [ScriptRule] {
+        isScriptingEnabled ? scriptRules : []
+    }
+
+    public func addScriptRule(_ rule: ScriptRule) {
+        scriptRules.append(rule)
+    }
+
+    public func updateScriptRule(_ rule: ScriptRule) {
+        guard let index = scriptRules.firstIndex(where: { $0.id == rule.id }) else { return }
+        scriptRules[index] = rule
+    }
+
+    public func removeScriptRules(ids: Set<UUID>) {
+        scriptRules.removeAll { ids.contains($0.id) }
+    }
+
+    public func clearScriptRules() {
+        scriptRules.removeAll()
+    }
+
+    public func setScriptRule(id: UUID, enabled: Bool) {
+        guard let index = scriptRules.firstIndex(where: { $0.id == id }) else { return }
+        scriptRules[index].isEnabled = enabled
+    }
+
+    public func duplicateScriptRule(id: UUID) {
+        guard let index = scriptRules.firstIndex(where: { $0.id == id }) else { return }
+        var copy = scriptRules[index]
+        copy.id = UUID()
+        copy.name = copy.name.isEmpty ? "" : "\(copy.name) copy"
+        scriptRules.insert(copy, at: index + 1)
+    }
+
+    public func moveScriptRule(id: UUID, by offset: Int) {
+        guard let index = scriptRules.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard scriptRules.indices.contains(target) else { return }
+        scriptRules.swapAt(index, target)
     }
 
     // MARK: - Protobuf

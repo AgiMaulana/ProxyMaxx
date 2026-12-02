@@ -79,7 +79,11 @@ let package = Package(
                 .product(name: "NIOHTTP2", package: "swift-nio-http2"),
                 .product(name: "NIOHPACK", package: "swift-nio-http2"),
                 .product(name: "Logging", package: "swift-log"),
-            ]
+            ],
+            // Scripting rules run user JavaScript through JavaScriptCore, which ships with
+            // macOS. Linked explicitly so the symbol surface is available without
+            // importing AppKit or WebKit into the engine.
+            linkerSettings: [.linkedFramework("JavaScriptCore")]
         ),
 
         .target(name: "SystemKit", dependencies: ["Branding"]),

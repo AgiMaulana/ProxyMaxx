@@ -55,6 +55,9 @@ public struct Flow: Identifiable, Codable, Sendable {
     /// The address a DNS Spoofing rule dialled instead of the host's own. Nil unless
     /// `dnsSpoofedBy` is set.
     public var dnsSpoofedTo: String?
+    /// Set when a Scripting rule edited or answered this exchange, naming the rule.
+    /// Optional so session logs written before the tool existed still decode.
+    public var scriptedBy: String?
     /// Frames exchanged after a `101 Switching Protocols` response. Nil on everything
     /// that is not a WebSocket flow; optional so session logs written before frame
     /// capture existed still decode.
@@ -91,6 +94,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         inletSource: String? = nil,
         dnsSpoofedBy: String? = nil,
         dnsSpoofedTo: String? = nil,
+        scriptedBy: String? = nil,
         webSocketMessages: [WebSocketMessage]? = nil,
         isPinned: Bool = false,
         colorTag: Int? = nil,
@@ -117,6 +121,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         self.inletSource = inletSource
         self.dnsSpoofedBy = dnsSpoofedBy
         self.dnsSpoofedTo = dnsSpoofedTo
+        self.scriptedBy = scriptedBy
         self.webSocketMessages = webSocketMessages
         self.isPinned = isPinned
         self.colorTag = colorTag
@@ -161,6 +166,8 @@ public struct Flow: Identifiable, Codable, Sendable {
 
     /// True when a DNS Spoofing rule changed the address this request was dialled against.
     public var isDNSSpoofed: Bool { dnsSpoofedBy != nil }
+    /// True when a Scripting rule edited or answered this exchange.
+    public var isScripted: Bool { scriptedBy != nil }
 
     /// Approximate in-memory payload bytes for this flow (request body, response body, and WebSocket frames).
     public var payloadBytes: Int {

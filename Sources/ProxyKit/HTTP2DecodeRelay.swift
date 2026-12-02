@@ -53,6 +53,15 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         /// The Network Throttling profile that matched this stream, applied by its
         /// upstream relay. Only meaningful on a remapped stream.
         var throttle: ThrottlingResolution?
+        /// The scripting rule this stream matched, if any. Its request script already ran;
+        /// its response script runs once the origin's response is complete.
+        var scriptRule: ScriptRule?
+        /// A response script matched: the origin's frames are held here instead of being
+        /// relayed, and the edited response is written when the stream ends.
+        var holdsResponse = false
+        var heldStatus: Int?
+        var heldHeaders = FlowKit.HTTPHeaders()
+        var heldBody = Data()
     }
 
     private let lock = NSLock()
@@ -82,6 +91,10 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// UI (#96). Nil in fixtures and decoders that never knew the tunnel's number.
     private let connectionID: Int?
     private let resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)?
+    /// Runs the matched request script before any rule, exactly as the HTTP/1.1 path does.
+    private let scriptRequest: ((HTTPRequest) -> ProxyEngine.ScriptDecision?)?
+    /// Runs the matched response script over the whole response.
+    private let scriptResponse: ((ScriptRule, HTTPRequest, HTTPResponse) -> HTTPResponse)?
     private let onDiagnostic: ((String) -> Void)?
     /// Resolves the Network Throttling profile for a stream's request. Only the remapped
     /// path can act on it here: those streams relay through an h1 upstream, where their
@@ -127,6 +140,8 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         isIntercepted: Bool = true,
         resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)? = nil,
         throttle: ((HTTPRequest) -> ThrottlingResolution?)? = nil,
+        scriptRequest: ((HTTPRequest) -> ProxyEngine.ScriptDecision?)? = nil,
+        scriptResponse: ((ScriptRule, HTTPRequest, HTTPResponse) -> HTTPResponse)? = nil,
         dialUpstream: ((
             _ target: ResolvedTarget,
             _ initializer: @escaping (Channel) -> EventLoopFuture<Void>
@@ -142,6 +157,8 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         self.isIntercepted = isIntercepted
         self.resolution = resolution
         self.throttle = throttle
+        self.scriptRequest = scriptRequest
+        self.scriptResponse = scriptResponse
         self.dialUpstream = dialUpstream
         self.onDiagnostic = onDiagnostic
         self.onEmit = onEmit
@@ -216,7 +233,18 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         case .headers(let headers):
             observeOriginHeaders(frame.streamID, headers)
         case .data(let data):
-            lock.lock(); defer { lock.unlock() }
+            var finishScripted = false
+            lock.lock()
+            if streams[frame.streamID]?.holdsResponse == true {
+                streams[frame.streamID]?.heldBody.append(Self.bodyBytes(data.data))
+                if data.endStream {
+                    streams[frame.streamID]?.isComplete = true
+                    finishScripted = true
+                }
+                lock.unlock()
+                if finishScripted { finishScriptedResponse(frame.streamID) }
+                return
+            }
             withOpenStream(frame.streamID) { stream in
                 stream.recorder.appendResponseBody(Self.bodyBytes(data.data))
                 if data.endStream {
@@ -224,6 +252,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                     stream.isComplete = true
                 }
             }
+            lock.unlock()
             if data.endStream {
                 evictIfComplete(frame.streamID)
             }
@@ -339,7 +368,45 @@ final class HTTP2StreamCapture: @unchecked Sendable {
             // Throttling is resolved beside the verdict, so a locally served or blocked
             // stream is never paced and a remapped one carries its profile to its relay.
             stream.throttle = throttle?(request)
-            if let verdict = resolution?(request) {
+            // Scripting first, before any rule, matching the HTTP/1.1 precedence.
+            var effectiveRequest = request
+            if let decision = scriptRequest?(request) {
+                stream.scriptRule = decision.rule
+                recorder.markScripted(decision.rule.displayName)
+                if let answer = decision.answer {
+                    stream.isLocallyServed = true
+                    if sendToClient != nil, clientEventLoop != nil {
+                        scheduleScriptedServe(
+                            streamID,
+                            response: answer,
+                            source: decision.rule.displayName,
+                            recorder: recorder
+                        )
+                    } else {
+                        onDiagnostic?(
+                            "script \"\(decision.rule.displayName)\" answered before the client writer existed"
+                        )
+                    }
+                } else if decision.request != request {
+                    // The stream's frames cross verbatim, so a rewritten request cannot be
+                    // put back on the wire without re-encoding its HEADERS block. The
+                    // original request is forwarded and the gap is named, never hidden.
+                    onDiagnostic?(
+                        "script \"\(decision.rule.displayName)\" rewrote a request on an HTTP/2 stream; "
+                        + "request rewriting applies to HTTP/1.1 traffic, the original request was forwarded"
+                    )
+                } else {
+                    effectiveRequest = decision.request
+                }
+            }
+            if stream.isLocallyServed {
+                // The scheduled write finishes the stream; marking it complete here would
+                // make that write skip its own response.
+                stream.sawRequestHeaders = true
+                streams[streamID] = stream
+                return
+            }
+            if let verdict = resolution?(effectiveRequest) {
                 switch verdict {
                 case .served(let resolution):
                     // Answering locally: the relay keeps this stream's frames from the
@@ -418,12 +485,104 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// here instead of crashing the client leg's handler with traffic for an unknown
     /// stream. Everything else crosses.
     func shouldRelayOriginFrame(_ frame: HTTP2Frame) -> Bool {
-        !frame.streamID.isServerInitiated
+        guard !frame.streamID.isServerInitiated else { return false }
+        lock.lock(); defer { lock.unlock() }
+        // A held response never reaches the client; the edited one is written instead.
+        return streams[frame.streamID]?.holdsResponse != true
+    }
+
+    /// Run the response script over a held response and write the result onto the client
+    /// stream, then retire the stream.
+    ///
+    /// The stream is taken out of `streams` before the script runs, so neither the script
+    /// nor the write re-enters the capture lock, and a late client frame for it is
+    /// swallowed by `locallyServedStreamIDs`.
+    private func finishScriptedResponse(
+        _ streamID: HTTP2StreamID
+    ) {
+        guard let held = takeHeldResponse(streamID) else { return }
+        runScript(held, streamID: streamID)
+    }
+
+    private func runScript(_ held: HeldResponse, streamID: HTTP2StreamID) {
+        let rule = held.rule
+        let request = held.request
+        let original = held.original
+        let recorder = held.recorder
+        guard let transform = scriptResponse else { return }
+        let edited = transform(rule, request, original)
+        recorder.replaceResponse(edited)
+        recorder.complete()
+        writeHeldResponse(
+            streamID,
+            response: edited,
+            suppressBody: request.method.caseInsensitiveCompare("HEAD") == .orderedSame
+        )
+    }
+
+    /// The evicted state of one stream a response script owns, taken under the lock.
+    private struct HeldResponse {
+        let rule: ScriptRule
+        let request: HTTPRequest
+        let original: HTTPResponse
+        let recorder: FlowRecorder
+    }
+
+    /// Take a completed held stream out of the capture, ready for its script.
+    ///
+    /// Returns nil when the response is not held, which is every stream without a
+    /// response script.
+    private func takeHeldResponse(_ streamID: HTTP2StreamID) -> HeldResponse? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let stream = streams[streamID], let rule = stream.scriptRule,
+              let status = stream.heldStatus
+        else { return nil }
+        let held = HeldResponse(
+            rule: rule,
+            request: stream.recorder.current.request,
+            original: HTTPResponse(
+                statusCode: status,
+                httpVersion: "HTTP/2",
+                headers: stream.heldHeaders,
+                body: stream.heldBody
+            ),
+            recorder: stream.recorder
+        )
+        // The stream is answered here, so its late frames must stay on this side.
+        streams.removeValue(forKey: streamID)
+        locallyServedStreamIDs.insert(streamID)
+        return held
     }
 
     private func observeOriginHeaders(_ streamID: HTTP2StreamID, _ headers: HTTP2Frame.FramePayload.Headers) {
-        lock.lock(); defer { lock.unlock() }
-        guard var stream = streams[streamID], !stream.isComplete else { return }
+        lock.lock()
+        guard var stream = streams[streamID], !stream.isComplete else {
+            lock.unlock()
+            return
+        }
+
+        if let rule = stream.scriptRule, rule.hasResponseScript, scriptResponse != nil,
+           !stream.sawResponseHeaders {
+            guard let statusCode = Self.status(from: headers.headers) else {
+                stream.recorder.fail("h2 response without a :status pseudo-header")
+                stream.isComplete = true
+                streams[streamID] = stream
+                lock.unlock()
+                return
+            }
+            stream.holdsResponse = true
+            stream.heldStatus = statusCode
+            stream.heldHeaders = FlowKit.HTTPHeaders(hpack: headers.headers)
+            stream.sawResponseHeaders = true
+            streams[streamID] = stream
+            // A HEADERS that ends the stream carries the whole response; the script runs
+            // after the lock is released, because its write takes the lock again.
+            let ended = headers.endStream
+            lock.unlock()
+            if ended { finishScriptedResponse(streamID) }
+            return
+        }
 
         if stream.sawResponseHeaders {
             // Trailers: gRPC-style closures land in the captured header list.
@@ -433,6 +592,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                 stream.recorder.fail("h2 response without a :status pseudo-header")
                 stream.isComplete = true
                 streams[streamID] = stream
+                lock.unlock()
                 return
             }
             stream.recorder.responseHead(HTTPResponse(
@@ -448,6 +608,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
             stream.isComplete = true
         }
         streams[streamID] = stream
+        lock.unlock()
         if headers.endStream {
             evictIfComplete(streamID)
         }
@@ -458,6 +619,38 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         guard var stream = streams[streamID], !stream.isComplete else { return }
         body(&stream)
         streams[streamID] = stream
+    }
+
+    // MARK: - Scripting (response phase)
+
+    /// Write a script's response onto the client stream.
+    ///
+    /// Unlike `writeSynthesizedResponse`, the stream is already out of the capture, so
+    /// this only frames the message: the proxy decides the length, because the script may
+    /// have replaced the body the origin framed.
+    private func writeHeldResponse(
+        _ streamID: HTTP2StreamID,
+        response: HTTPResponse,
+        suppressBody: Bool
+    ) {
+        guard let send = sendToClient else { return }
+        let forbidsBody = response.statusCode == 204
+            || response.statusCode == 304
+            || (100..<200).contains(response.statusCode)
+        let headers = HPACKHeaders(
+            statusCode: response.statusCode,
+            headers: response.headers,
+            contentLength: forbidsBody ? nil : response.body.count
+        )
+        send(HTTP2Frame(
+            streamID: streamID,
+            payload: .headers(.init(headers: headers, endStream: suppressBody || forbidsBody))
+        ))
+        if !suppressBody, !forbidsBody, !response.body.isEmpty {
+            var buffer = allocator.buffer(capacity: response.body.count)
+            buffer.writeBytes(response.body)
+            send(HTTP2Frame(streamID: streamID, payload: .data(.init(data: .byteBuffer(buffer), endStream: true))))
+        }
     }
 
     // MARK: - Map Local (#83)
@@ -489,6 +682,39 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         }
     }
 
+    /// Answer a request a scripting rule answered itself.
+    private func scheduleScriptedServe(
+        _ streamID: HTTP2StreamID,
+        response: HTTPResponse,
+        source: String,
+        recorder: FlowRecorder
+    ) {
+        guard let loop = clientEventLoop else { return }
+        loop.execute { [weak self] in
+            self?.writeScriptedResponse(streamID, response: response, source: source)
+        }
+    }
+
+    private func writeScriptedResponse(_ streamID: HTTP2StreamID, response: HTTPResponse, source: String) {
+        lock.lock()
+        guard let stream = streams[streamID], !stream.isComplete else {
+            lock.unlock()
+            return
+        }
+        let recorder = stream.recorder
+        lock.unlock()
+        recorder.recordScripted(response, source: source)
+        writeSynthesizedResponse(
+            streamID,
+            response: response,
+            source: source,
+            delay: 0,
+            blocked: false,
+            recordsLocally: false,
+            send: { [weak self] frame in self?.sendToClient?(frame) }
+        )
+    }
+
     /// Refuse a request a Block rule matched. No delay, and the flow is recorded as
     /// blocked so the inspector names the rule.
     private func scheduleBlockedServe(_ streamID: HTTP2StreamID, response: HTTPResponse, source: String) {
@@ -504,6 +730,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         source: String,
         delay: TimeInterval,
         blocked: Bool,
+        recordsLocally: Bool = true,
         send: (HTTP2Frame) -> Void
     ) {
         lock.lock()
@@ -545,13 +772,16 @@ final class HTTP2StreamCapture: @unchecked Sendable {
 
         // The capture records what the client saw, and the client saw h2: the mapped
         // response is tagged `HTTP/2` the way origin responses are (#82), whatever
-        // version the mapped file itself carried.
-        var recorded = response
-        recorded.httpVersion = "HTTP/2"
-        if blocked {
-            recorder.recordBlocked(recorded, source: source)
-        } else {
-            recorder.serveLocal(recorded, source: source, delay: delay)
+        // version the mapped file itself carried. A scripting caller has already recorded
+        // its own flow, so it asks for the write alone.
+        if recordsLocally {
+            var recorded = response
+            recorded.httpVersion = "HTTP/2"
+            if blocked {
+                recorder.recordBlocked(recorded, source: source)
+            } else {
+                recorder.serveLocal(recorded, source: source, delay: delay)
+            }
         }
 
         // The stream is done; drop the recorder and keep only the ID that tells the

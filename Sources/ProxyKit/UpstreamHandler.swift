@@ -12,9 +12,14 @@ import RuleKit
 /// the tokens for it. Everything paced runs on the client channel's event loop, so the
 /// handler keeps no lock and no pacer outlives the exchange.
 ///
-/// A WebSocket upgrade is never paced. After a `101` the connection stops being
-/// request/response, and holding the handshake back would break the protocol rather than
-/// simulate a slow link.
+/// When the request matched a Scripting rule with a response script, the response parts
+/// are held until `.end` instead: the script sees the whole exchange and the edited
+/// response is framed and written in one go. The two never both apply, because a scripted
+/// response is a rewrite rather than a pacing decision.
+///
+/// A WebSocket upgrade is never paced and never scripted. After a `101` the connection
+/// stops being request/response, and holding the handshake back would break the protocol
+/// rather than simulate a slow link.
 final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = HTTPClientResponsePart
     typealias OutboundOut = HTTPClientRequestPart
@@ -28,7 +33,6 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
     private let host: String
     private var finished = false
     private var isWebSocketUpgrade = false
-
     /// The profile this exchange is paced with, resolved from the rules before the dial.
     private let throttle: ThrottlingResolution?
     /// Built on first use, from `serverContext`'s event loop, which is the loop every
@@ -46,13 +50,22 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
     /// `1xx` before the real one, say) does not pay it again.
     private var latencyApplied = false
 
+    /// Applies the matched rule's response script to the whole response before it is
+    /// written. Nil forwards every part as it arrives, which is the no-script path.
+    private let transform: ((HTTPResponse) -> HTTPResponse)?
+    /// Held only when `transform` is set: a response script sees the whole exchange, so
+    /// the parts are buffered until `.end` and the edited response is written in one go.
+    private var heldHead: HTTPResponseHead?
+    private var heldBody = Data()
+
     init(
         clientChannel: Channel,
         recorder: FlowRecorder,
         engine: ProxyEngine,
         clientKeepAlive: Bool,
         host: String,
-        throttle: ThrottlingResolution? = nil
+        throttle: ThrottlingResolution? = nil,
+        transform: ((HTTPResponse) -> HTTPResponse)? = nil
     ) {
         self.clientChannel = clientChannel
         self.recorder = recorder
@@ -60,6 +73,7 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
         self.clientKeepAlive = clientKeepAlive
         self.host = host
         self.throttle = throttle
+        self.transform = transform
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
@@ -75,7 +89,9 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
     /// WebSocket upgrade — which only becomes known at the response head — never pays for
     /// one.
     private var activePacer: ThrottlePacer? {
-        guard let throttle, !throttle.profile.isPassthrough, !isWebSocketUpgrade else { return nil }
+        guard let throttle, !throttle.profile.isPassthrough, !isWebSocketUpgrade, transform == nil else {
+            return nil
+        }
         if let pacer { return pacer }
         let made = ThrottlePacer(
             profile: throttle.profile,
@@ -116,6 +132,14 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
                 status: responseHead.status,
                 headers: responseHead.headers
             )
+            // A response script sees the whole exchange, so its head is held until the
+            // body has been collected. A streaming response is never held: buffering an
+            // endless body would hang the client.
+            if transform != nil, !isWebSocketUpgrade,
+               !FlowRecorder.isStreamingResponse(headers: FlowKit.HTTPHeaders(nio: responseHead.headers)) {
+                heldHead = serverHead
+                return
+            }
             if let pacer = activePacer, !latencyApplied {
                 // The delay a throttled link shows is paid before its first byte, and the
                 // head is that byte: hold it for the profile's latency, then pace it.
@@ -127,6 +151,10 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
 
         case .body(let buffer):
             recorder.appendResponseBody(buffer.data)
+            if heldHead != nil {
+                heldBody.append(buffer.data)
+                return
+            }
             if activePacer != nil {
                 pace([.body(.byteBuffer(buffer))]) { [weak self] in self?.resumePending() }
                 return
@@ -137,6 +165,10 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
             guard !finished else { return }
             finished = true
             recorder.complete()
+            if let transform, let heldHead {
+                writeScriptedResponse(heldHead, transform: transform)
+                return
+            }
             if let pacer = activePacer {
                 pace([.end(trailers)]) { [weak self] in
                     guard let self else { return }
@@ -149,13 +181,60 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
         }
     }
 
+    // MARK: - Scripting (response phase)
+
+    /// Run the response script over the held exchange and write what the client gets.
+    ///
+    /// The capture records the scripted response, so the inspector shows what was actually
+    /// delivered. The message is framed here — any `Content-Length` or `Transfer-Encoding`
+    /// the origin sent describes bytes the script may have replaced.
+    private func writeScriptedResponse(
+        _ heldHead: HTTPResponseHead,
+        transform: (HTTPResponse) -> HTTPResponse
+    ) {
+        let upstreamChannel = serverContext?.channel
+        let original = HTTPResponse(
+            statusCode: Int(heldHead.status.code),
+            httpVersion: heldHead.version.flowString,
+            headers: FlowKit.HTTPHeaders(nio: heldHead.headers),
+            body: heldBody
+        )
+        let edited = transform(original)
+        recorder.replaceResponse(edited)
+        let head = HTTPResponseHead(
+            version: .http1_1,
+            status: HTTPResponseStatus(statusCode: edited.statusCode),
+            headers: Self.headers(for: edited)
+        )
+        clientChannel.write(NIOAny(HTTPServerResponsePart.head(head)), promise: nil)
+        if !edited.body.isEmpty {
+            var buffer = clientChannel.allocator.buffer(capacity: edited.body.count)
+            buffer.writeBytes(edited.body)
+            clientChannel.write(NIOAny(HTTPServerResponsePart.body(.byteBuffer(buffer))), promise: nil)
+        }
+        clientChannel.writeAndFlush(NIOAny(HTTPServerResponsePart.end(nil))).whenComplete { result in
+            if case .failure = result {
+                upstreamChannel?.close(promise: nil)
+                self.clientChannel.close(promise: nil)
+                return
+            }
+            upstreamChannel?.close(promise: nil)
+            if !self.clientKeepAlive {
+                self.clientChannel.close(promise: nil)
+            }
+        }
+    }
+
     // MARK: - Pacing
 
     /// Hop to the client channel's loop, where the pacer lives, run `work` there, and come
     /// back to this handler's own loop when it completes. The handler's state is only ever
     /// touched on its own (upstream) loop, so no lock is needed despite the two channels
     /// living on different threads.
-    private func onClientLoop(_ work: @escaping (ThrottlePacer) -> EventLoopFuture<Void>, then done: @escaping () -> Void) {
+    private func onClientLoop(
+        _ work: @escaping (ThrottlePacer) -> EventLoopFuture<Void>,
+        then done: @escaping () -> Void
+    ) {
         guard let pacer = activePacer, let upstreamLoop = serverContext?.eventLoop else {
             done()
             return
@@ -250,6 +329,25 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
                 self.clientChannel.close(promise: nil)
             }
         }
+    }
+
+    /// The edited response's headers, framed by the proxy itself.
+    ///
+    /// Any length or chunked framing the origin carried describes the bytes the script
+    /// may have replaced, so it is dropped and a `Content-Length` for the body actually
+    /// written is added instead.
+    private static func headers(for response: HTTPResponse) -> NIOHTTP1.HTTPHeaders {
+        var headers = response.headers.nio
+        headers.remove(name: "Transfer-Encoding")
+        let forbidsBody = response.statusCode == 204
+            || response.statusCode == 304
+            || (100..<200).contains(response.statusCode)
+        if forbidsBody {
+            headers.remove(name: "Content-Length")
+        } else {
+            headers.replaceOrAdd(name: "Content-Length", value: "\(response.body.count)")
+        }
+        return headers
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {

@@ -29,6 +29,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
     /// Network Throttling rules (per-URL rate and latency) and the master switch.
     public var isThrottlingEnabled: Bool
     public var throttlingRules: [ThrottlingRule]
+    /// Scripting rules and whether the scripts run at all.
+    public var isScriptingEnabled: Bool
+    public var scriptRules: [ScriptRule]
 
     public init(
         isSSLProxyingEnabled: Bool = true,
@@ -49,7 +52,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
         isDnsSpoofingEnabled: Bool = true,
         dnsRules: [DnsRule] = [],
         isThrottlingEnabled: Bool = true,
-        throttlingRules: [ThrottlingRule] = []
+        throttlingRules: [ThrottlingRule] = [],
+        isScriptingEnabled: Bool = false,
+        scriptRules: [ScriptRule] = []
     ) {
         self.isSSLProxyingEnabled = isSSLProxyingEnabled
         self.sslProxyingPolicy = sslProxyingPolicy
@@ -70,6 +75,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         self.dnsRules = dnsRules
         self.isThrottlingEnabled = isThrottlingEnabled
         self.throttlingRules = throttlingRules
+        self.isScriptingEnabled = isScriptingEnabled
+        self.scriptRules = scriptRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -92,6 +99,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         case dnsRules
         case isThrottlingEnabled
         case throttlingRules
+        case isScriptingEnabled
+        case scriptRules
     }
 
     /// Existing ordinary rules survive upgrades; imported ownership is optional.
@@ -120,6 +129,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         dnsRules = try container.decodeIfPresent([DnsRule].self, forKey: .dnsRules) ?? []
         isThrottlingEnabled = try container.decodeIfPresent(Bool.self, forKey: .isThrottlingEnabled) ?? true
         throttlingRules = try container.decodeIfPresent([ThrottlingRule].self, forKey: .throttlingRules) ?? []
+        isScriptingEnabled = try container.decodeIfPresent(Bool.self, forKey: .isScriptingEnabled) ?? false
+        scriptRules = try container.decodeIfPresent([ScriptRule].self, forKey: .scriptRules) ?? []
     }
 
     /// Read a rule file, falling back to defaults when it is missing or corrupt.

@@ -153,6 +153,12 @@ struct FlowDetailView: View {
                         .foregroundStyle(.blue)
                         .help(flow.localMapSource ?? "")
                 }
+                if flow.isScripted {
+                    Label("common.scripting", systemImage: "curlybraces")
+                        .font(.caption)
+                        .foregroundStyle(.purple)
+                        .help(flow.scriptedBy ?? "")
+                }
                 if flow.isStreamingResponse == true {
                     Label("inspector.streaming", systemImage: "dot.radiowaves.left.and.right")
                         .font(.caption)
@@ -311,6 +317,9 @@ struct FlowDetailView: View {
                 }
                 if let inlet = flow.inletSource {
                     keyValueTable([("inspector.viaInlet", inlet)])
+                }
+                if let rule = flow.scriptedBy {
+                    keyValueTable([("inspector.scriptedBy", rule)])
                 }
                 headersSection("inspector.responseHeaders", response.headers)
                 bodySection(

@@ -438,6 +438,8 @@ final class AppModel: ObservableObject {
     @Published var showDnsWindow = false
     /// The Network Throttling window: per-URL rate and latency simulation.
     @Published var showThrottlingWindow = false
+    /// The Scripting window: JavaScript rules over matched requests and responses.
+    @Published var showScriptingWindow = false
     /// The Diff window, with the flow the table handed over as its left side.
     @Published var showDiffWindow = false
     @Published var diffSeed: Flow?
@@ -712,6 +714,7 @@ final class AppModel: ObservableObject {
             engine.clientResolver = ClientAppResolver()
             engine.sslProxyingPolicy = ruleStore.effectivePolicy
             engine.mapLocalRules = ruleStore.effectiveMapLocalRules
+            engine.scriptRules = ruleStore.effectiveScriptRules
             engine.onEvent = { [weak self] event in
                 guard let self else { return }
                 switch event {
@@ -797,6 +800,7 @@ final class AppModel: ObservableObject {
         engine?.inletRules = ruleStore.effectiveInletRules
         engine?.dnsRules = ruleStore.effectiveDnsRules
         engine?.throttlingRules = ruleStore.effectiveThrottlingRules
+        engine?.scriptRules = ruleStore.effectiveScriptRules
     }
 
     func mapFlowToMapLocal(_ flow: Flow) {
@@ -1896,6 +1900,11 @@ final class AppModel: ObservableObject {
                 ruleStore.addDnsRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, dnsRule: rule)
             }
+            // A rule carried in `scriptRule` belongs to the Scripting list.
+            if let rule = message.scriptRule, message.tool == "scripting" {
+                ruleStore.addScriptRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, scriptRule: rule)
+            }
             // A rule carried in `mapRemoteRule` belongs to the Map Remote list.
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 ruleStore.addMapRemoteRule(rule)
@@ -1932,6 +1941,13 @@ final class AppModel: ObservableObject {
                 }
                 ruleStore.updateDnsRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, dnsRule: rule)
+            }
+            if let rule = message.scriptRule, message.tool == "scripting" {
+                guard ruleStore.scriptRules.contains(where: { $0.id == rule.id }) else {
+                    return fail("no rule with id \(rule.id.uuidString)")
+                }
+                ruleStore.updateScriptRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, scriptRule: rule)
             }
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 guard ruleStore.mapRemoteRules.contains(where: { $0.id == rule.id }) else {
@@ -1971,6 +1987,12 @@ final class AppModel: ObservableObject {
                 let ids = Set(matchingDnsIndices(message).map { ruleStore.dnsRules[$0].id })
                 guard !ids.isEmpty else { return fail("no rule matches the selector") }
                 ruleStore.removeDnsRules(ids: ids)
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
+            if message.tool == "scripting" {
+                let ids = Set(matchingScriptIndices(message).map { ruleStore.scriptRules[$0].id })
+                guard !ids.isEmpty else { return fail("no rule matches the selector") }
+                ruleStore.removeScriptRules(ids: ids)
                 return CommandIPC.Result(id: message.id, ok: true)
             }
             if message.tool == "map-remote" {
@@ -2014,6 +2036,16 @@ final class AppModel: ObservableObject {
                     var rule = ruleStore.dnsRules[index]
                     rule.isEnabled = enabled
                     ruleStore.updateDnsRule(rule)
+                }
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
+            if message.tool == "scripting" {
+                let indices = matchingScriptIndices(message)
+                guard !indices.isEmpty else { return fail("no rule matches the selector") }
+                for index in indices {
+                    var rule = ruleStore.scriptRules[index]
+                    rule.isEnabled = enabled
+                    ruleStore.updateScriptRule(rule)
                 }
                 return CommandIPC.Result(id: message.id, ok: true)
             }
@@ -2085,6 +2117,8 @@ final class AppModel: ObservableObject {
                 ruleStore.isDnsSpoofingEnabled = enabled
             case "throttling":
                 ruleStore.isThrottlingEnabled = enabled
+            case "scripting":
+                ruleStore.isScriptingEnabled = enabled
             default:
                 return fail("this build has no tool named '\(tool)'")
             }
@@ -2167,6 +2201,9 @@ final class AppModel: ObservableObject {
                     isThrottlingEnabled: ruleStore.isThrottlingEnabled
                 )
             }
+            if message.tool == "scripting" {
+                return CommandIPC.Result(id: message.id, ok: true, scriptRules: ruleStore.scriptRules)
+            }
             if let list = blockList(message.tool) {
                 return CommandIPC.Result(id: message.id, ok: true, blockRules: ruleStore.blockRules(list))
             }
@@ -2203,6 +2240,17 @@ final class AppModel: ObservableObject {
     private func matchingThrottlingIndices(_ message: CommandIPC.Message) -> [Int] {
         ruleStore.throttlingRules.indices.filter { index in
             let rule = ruleStore.throttlingRules[index]
+            if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
+            if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            if let url = message.targetURL, rule.url.caseInsensitiveCompare(url) == .orderedSame { return true }
+            return false
+        }
+    }
+
+    /// The indices of the Scripting rules a selector names, mirroring `matchingIndices`.
+    private func matchingScriptIndices(_ message: CommandIPC.Message) -> [Int] {
+        ruleStore.scriptRules.indices.filter { index in
+            let rule = ruleStore.scriptRules[index]
             if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
             if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
             if let url = message.targetURL, rule.url.caseInsensitiveCompare(url) == .orderedSame { return true }

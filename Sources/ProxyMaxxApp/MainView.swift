@@ -80,6 +80,9 @@ struct MainView: View {
         .sheet(isPresented: $model.showThrottlingWindow) {
             ThrottlingView(rules: model.ruleStore) { model.applyRules() }
         }
+        .sheet(isPresented: $model.showScriptingWindow) {
+            ScriptingView(rules: model.ruleStore) { model.applyRules() }
+        }
         .sheet(isPresented: $model.showDiffWindow) {
             DiffView(flows: flows, seed: model.diffSeed)
         }
@@ -474,6 +477,7 @@ struct MainView: View {
             Button { model.showInletWindow = true } label: { Label("common.reverseProxy", systemImage: "arrow.left.arrow.right") }
             Button { model.showDnsWindow = true } label: { Label("common.dnsSpoofing", systemImage: "network.badge.shield.half.filled") }
             Button { model.showThrottlingWindow = true } label: { Label("common.networkThrottling", systemImage: "speedometer") }
+            Button { model.showScriptingWindow = true } label: { Label("common.scripting", systemImage: "curlybraces") }
             Button { model.showBlockListWindow = true } label: { Label("common.blockList", systemImage: "hand.raised") }
             Button { model.showDiffWindow = true } label: { Label("common.diff", systemImage: "square.split.2x1") }
             Button { model.composeSeed = nil; model.showComposeWindow = true } label: {

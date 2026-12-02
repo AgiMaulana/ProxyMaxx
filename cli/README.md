@@ -236,6 +236,8 @@ proxymaxx-cli rules map-remote   <the same actions>
 proxymaxx-cli rules block-list   <the same actions>
 proxymaxx-cli rules allow-list   <the same actions>
 proxymaxx-cli rules protobuf     <the same actions>
+proxymaxx-cli rules reverse-proxy <the same actions>
+proxymaxx-cli rules scripting    <the same actions>
 proxymaxx-cli rules ssl-proxying list
     | create --list include|exclude --pattern P
     | delete --list include|exclude --pattern P
@@ -433,6 +435,49 @@ The JSON form (`list`, `get`) reports rates as bytes per second
 (`download_bytes_per_second`, `upload_bytes_per_second`, `latency_ms`) beside a
 human-readable `summary`.
 
+### Scripting
+
+`rules scripting` runs JavaScript over matched requests and responses. Rules match like
+every other tool (URL pattern, style, optional method), and the first match wins. The
+request script runs before the request is dialled; the response script runs on the
+response that came back.
+
+```sh
+cat > /tmp/add-header.js <<'EOF'
+request.headers.push({ name: "X-ProxyMaxx", value: "on" });
+EOF
+
+cat > /tmp/stub-body.js <<'EOF'
+response.status = 200;
+response.headers.push({ name: "Content-Type", value: "application/json" });
+response.body = JSON.stringify({ stubbed: true });
+EOF
+
+proxymaxx-cli rules scripting create 'api.example.com/v1/*' \
+  --request-file /tmp/add-header.js --response-file /tmp/stub-body.js --name local-stub
+proxymaxx-cli rules scripting list
+proxymaxx-cli rules scripting disable            # the whole tool
+proxymaxx-cli scripting on                       # turn it back on
+```
+
+Globals in scope:
+
+- `request` — `{ method, scheme, host, port, path, httpVersion, headers, body }`, where
+  `headers` is an array of `{ name, value }`. Mutate any field; the edited request is the
+  one that is dialled. Assign `response` to answer the request here instead of dialling.
+- `response` — `{ status, httpVersion, headers, body }`. Mutate it; the edited response is
+  what the client receives, reframed with a `Content-Length` that matches the new body.
+- `console.log` / `info` / `warn` / `error` write to the engine's diagnostics.
+
+A body that is not UTF-8 crosses as `bodyBase64` instead of `body`. A script is bounded
+by an execution-time limit, and a throw or a timeout is reported as a diagnostic while the
+exchange is forwarded unchanged — a broken script never breaks the traffic it inspects.
+
+The flow a script touches carries `scriptedBy`. A request rewrite applies to HTTP/1.1
+traffic; on a decoded HTTP/2 stream the original HEADERS block cannot be re-encoded from
+here, so a rewrite is reported and the request is forwarded unchanged, while a response
+script and a scripted answer work on both.
+
 ### Allow and Block lists
 `rules block-list` and `rules allow-list` take the same verbs as `rules map-local` and
 write the same `rules.json`, so a `serve` watcher reloads them live. A block match is
@@ -599,8 +644,8 @@ These names are recognised but not implemented, so an agent that discovers them 
 mistake a missing feature for a crash. Each answers with an `unsupported` envelope and exits
 `1`:
 
-`scripting`, `network-condition`, `no-caching`, `breakpoint`, `mcp`, `activate`, `unlink`,
-`custom-cert`, `export-log`.
+`reverse-proxy`, `network-condition`, `no-caching`, `breakpoint`, `mcp`, `activate`,
+`unlink`, `custom-cert`, `export-log`.
 
 Bare `block-list` and `allow-list` are also recognised but answer with a pointer instead:
 the lists are managed through `rules block-list …` and `rules allow-list …`, which is the

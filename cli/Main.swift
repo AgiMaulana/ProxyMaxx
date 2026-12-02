@@ -80,8 +80,9 @@ struct ProxyMaxxCLI {
                 ToolCommand.unsupported("custom-cert", reason: "This build trusts its own generated root CA; use `proxymaxx-cli cert` to install, export or remove it.")
             case "block-list", "allow-list":
                 ToolCommand.unsupported(command, reason: "Manage the lists with `proxymaxx-cli rules \(command) list|create|update|delete|enable|disable`; this shorthand has no whole-tool verb of its own.")
-            case "map-remote", "scripting",
-                 "no-caching", "breakpoint":
+            case "scripting":
+                try await ToolCommand.scripting(arguments.after(command))
+            case "map-remote", "no-caching", "breakpoint":
                 ToolCommand.unsupported(command, reason: "The \(command) tool is not implemented in this build yet.")
             case "throttling", "network-condition":
                 // The shipped CLI names this tool `network-condition`; both verbs reach the

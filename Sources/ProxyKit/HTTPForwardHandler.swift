@@ -316,19 +316,13 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         headers.remove(name: "Proxy-Connection")
         headers["Host"] = resolved.hostHeader
 
-        let capturedBody: Data
-        let isRequestTruncated: Bool?
-        if body.count > engine.configuration.maxCapturedRequestBodyBytes {
-            capturedBody = body.prefix(engine.configuration.maxCapturedRequestBodyBytes)
-            isRequestTruncated = true
-        } else {
-            capturedBody = body
-            isRequestTruncated = nil
-        }
+        // The recorder caps what it captures, so the request keeps its whole body: a
+        // script may edit it, and the dial must send every byte the client sent.
+        let isRequestTruncated: Bool? = body.count > engine.configuration.maxCapturedRequestBodyBytes ? true : nil
 
         var timing = FlowTiming()
         timing.requestSent = Date()
-        let request = HTTPRequest(
+        var request = HTTPRequest(
             method: head.method.rawValue,
             scheme: resolved.scheme,
             host: resolved.host,
@@ -336,8 +330,15 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             path: resolved.path,
             httpVersion: head.version.flowString,
             headers: headers,
-            body: capturedBody
+            body: body
         )
+
+        // Scripting runs before any rule: a script can rewrite the URL the rules match,
+        // and a script that assigns `response` answers the exchange without a dial.
+        // A throw is reported by the engine and leaves the request as it arrived.
+        let scriptDecision = engine.scriptRequest(request)
+        if let scriptDecision { request = scriptDecision.request }
+
         let recorder = FlowRecorder(
             flow: Flow(
                 request: request,
@@ -350,6 +351,26 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             configuration: engine.configuration,
             onEmit: { flow in engine.emitFlow(flow) }
         )
+        if let scriptDecision {
+            recorder.markScripted(scriptDecision.rule.displayName)
+            if let answer = scriptDecision.answer {
+                recorder.recordScripted(answer, source: scriptDecision.rule.displayName)
+                writeResponse(answer, on: channel, keepAlive: head.isKeepAlive, suppressBody: head.method == .HEAD)
+                return
+            }
+        }
+
+        // The request a script rewrote is the one rules match and the one that is dialled.
+        var effectiveTarget = resolved
+        if scriptDecision != nil {
+            effectiveTarget = ResolvedTarget(
+                scheme: request.scheme,
+                host: request.host,
+                port: request.port,
+                path: request.path,
+                isIntercepted: resolved.isIntercepted
+            )
+        }
 
         // Throttling is orthogonal to the verdict chain below: a matched rule shapes how
         // fast the forwarded exchange moves, not whether it is forwarded. Resolved here so
@@ -362,7 +383,7 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         //
         // A Map Remote match does not answer the request: it swaps the origin the dial
         // below reaches, so the same exchange is made against another host.
-        var dialTarget = resolved
+        var dialTarget = effectiveTarget
         // A Reverse Proxy request is dialled against the entry's upstream, whatever
         // authority the client used. Map Remote can still send it somewhere else.
         var keepsOriginalHost = false
@@ -372,7 +393,7 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 scheme: rule.upstreamScheme,
                 host: rule.upstreamHost,
                 port: rule.upstreamPort,
-                path: resolved.path,
+                path: request.path,
                 isIntercepted: resolved.isIntercepted
             )
             keepsOriginalHost = rule.keepsClientHost
@@ -385,7 +406,7 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 return
             case .remapped(let resolution):
                 recorder.markRemapped(resolution)
-                dialTarget = Self.remappedTarget(resolution, fallback: resolved)
+                dialTarget = Self.remappedTarget(resolution, fallback: effectiveTarget)
                 keepsOriginalHost = resolution.keepsOriginalHost
             case .blocked(let resolution):
                 writeBlockedResponse(resolution, on: channel, keepAlive: head.isKeepAlive, suppressBody: head.method == .HEAD, recorder: recorder)
@@ -401,7 +422,7 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         // leaves `Host` as the client sent it, so an origin routing on vhosts still
         // recognises the site.
         var upstreamHead = HTTPRequestHead(version: head.version, method: head.method, uri: dialTarget.path)
-        var upstreamHeaders = headers
+        var upstreamHeaders = request.headers
         if !keepsOriginalHost { upstreamHeaders["Host"] = dialTarget.hostHeader }
         upstreamHead.headers = upstreamHeaders.nio
 
@@ -417,13 +438,25 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             useTLS: dialTarget.isTLS,
             serverHostname: dialTarget.host
         ) { upstreamChannel in
+            // A response script sees the whole response, so the upstream handler holds
+            // its parts until the exchange ends and then writes the edited result.
+            let transform: ((HTTPResponse) -> HTTPResponse)?
+            if let rule = scriptDecision?.rule, rule.hasResponseScript {
+                let scriptedRequest = request
+                transform = { response in
+                    engine.scriptResponse(rule: rule, request: scriptedRequest, response: response)
+                }
+            } else {
+                transform = nil
+            }
             let upstream = UpstreamHandler(
                 clientChannel: channel,
                 recorder: recorder,
                 engine: engine,
                 clientKeepAlive: head.isKeepAlive,
                 host: dialTarget.host,
-                throttle: throttle
+                throttle: throttle,
+                transform: transform
             )
             return upstreamChannel.pipeline.addHandler(HTTPRequestEncoder(), name: ProxyEngine.HandlerName.upstreamEncoder)
                 // `.forwardBytes` is what makes a WebSocket work: after a `101` the
@@ -449,11 +482,12 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 )
             }
             upstreamChannel.write(NIOAny(HTTPClientRequestPart.head(upstreamHead)), promise: nil)
-            if body.isEmpty {
+            let outgoingBody = request.body
+            if outgoingBody.isEmpty {
                 return upstreamChannel.writeAndFlush(NIOAny(HTTPClientRequestPart.end(nil)))
             }
-            var buffer = upstreamChannel.allocator.buffer(capacity: body.count)
-            buffer.writeBytes(body)
+            var buffer = upstreamChannel.allocator.buffer(capacity: outgoingBody.count)
+            buffer.writeBytes(outgoingBody)
             upstreamChannel.write(NIOAny(HTTPClientRequestPart.body(.byteBuffer(buffer))), promise: nil)
             return upstreamChannel.writeAndFlush(NIOAny(HTTPClientRequestPart.end(nil)))
         }.whenFailure { error in

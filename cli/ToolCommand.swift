@@ -87,6 +87,18 @@ enum ToolCommand {
         note("network throttling \(action == "on" ? "enabled" : "disabled")")
     }
 
+    /// `proxymaxx-cli scripting on|off` — the scripting master switch. The rules
+    /// themselves live in `rules scripting`, like every other tool.
+    static func scripting(_ arguments: Arguments) async throws {
+        guard let action = arguments.positional.first, action == "on" || action == "off" else {
+            throw CLIError("scripting needs on or off", hint: "list the rules with `rules scripting list`")
+        }
+        try await RulesCommand.setToolSwitch(
+            fileTool: "scripting", enabled: action == "on", arguments: arguments
+        )
+        note("scripting \(action == "on" ? "enabled" : "disabled")")
+    }
+
     /// `proxymaxx-cli clear-session` — empty the app's captured flows. Over IPC when the app
     /// owns the engine; a headless `serve` keeps no session, so there is nothing to clear.
     static func clearSession() async throws {
