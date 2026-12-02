@@ -80,9 +80,11 @@ struct ProxyMaxxCLI {
                 ToolCommand.unsupported("custom-cert", reason: "This build trusts its own generated root CA; use `proxymaxx-cli cert` to install, export or remove it.")
             case "block-list", "allow-list":
                 ToolCommand.unsupported(command, reason: "Manage the lists with `proxymaxx-cli rules \(command) list|create|update|delete|enable|disable`; this shorthand has no whole-tool verb of its own.")
-            case "map-remote", "scripting", "reverse-proxy",
+            case "map-remote", "scripting",
                  "network-condition", "no-caching", "dns-spoofing", "breakpoint":
                 ToolCommand.unsupported(command, reason: "The \(command) tool is not implemented in this build yet.")
+            case "reverse-proxy":
+                try await ToolCommand.reverseProxy(arguments.after(command))
             case "protobuf":
                 try await ProtobufCommand.run(arguments.after(command))
             case "paths":

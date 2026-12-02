@@ -29,6 +29,10 @@ public final class RuleStore: ObservableObject {
     @Published public var protobufRules: [ProtobufRule] = []
     @Published public var isProtobufEnabled: Bool = false
 
+    /// Reverse Proxy entries: a local listener that forwards to a fixed upstream.
+    @Published public var inletRules: [InletRule] = []
+    @Published public var isInletEnabled: Bool = true
+
     public let bundleStorageDirectory: URL
 
     /// Where the rules are saved on disk; `nil` keeps the store in memory only, which is
@@ -99,6 +103,8 @@ public final class RuleStore: ObservableObject {
         mapRemoteRules = state.mapRemoteRules
         isProtobufEnabled = state.isProtobufEnabled
         protobufRules = state.protobufRules
+        isInletEnabled = state.isInletEnabled
+        inletRules = state.inletRules
     }
 
     private func save() {
@@ -143,7 +149,9 @@ public final class RuleStore: ObservableObject {
             isMapRemoteEnabled: isMapRemoteEnabled,
             mapRemoteRules: mapRemoteRules,
             isProtobufEnabled: isProtobufEnabled,
-            protobufRules: protobufRules
+            protobufRules: protobufRules,
+            isInletEnabled: isInletEnabled,
+            inletRules: inletRules
         )
     }
 
@@ -337,6 +345,30 @@ public final class RuleStore: ObservableObject {
 
     public func clearMapRemoteRules() {
         mapRemoteRules.removeAll()
+    }
+
+    // MARK: - Reverse Proxy
+
+    /// The entries the engine should serve right now, in list order.
+    public var effectiveInletRules: [InletRule] {
+        isInletEnabled ? inletRules : []
+    }
+
+    public func addInletRule(_ rule: InletRule) {
+        inletRules.append(rule)
+    }
+
+    public func updateInletRule(_ rule: InletRule) {
+        guard let index = inletRules.firstIndex(where: { $0.id == rule.id }) else { return }
+        inletRules[index] = rule
+    }
+
+    public func removeInletRules(ids: Set<UUID>) {
+        inletRules.removeAll { ids.contains($0.id) }
+    }
+
+    public func clearInletRules() {
+        inletRules.removeAll()
     }
 
     // MARK: - Protobuf

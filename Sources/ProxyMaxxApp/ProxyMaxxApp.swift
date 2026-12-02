@@ -76,6 +76,9 @@ struct ProxyMaxxApp: App {
                 Button("menu.mapRemote") { model.showMapRemoteWindow = true }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
 
+                Button("menu.reverseProxy") { model.showInletWindow = true }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+
                 Button("menu.diff") { model.showDiffWindow = true }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
 

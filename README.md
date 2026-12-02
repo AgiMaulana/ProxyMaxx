@@ -46,6 +46,7 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 | WebSocket inspection | Yes | Yes | Yes | Yes | Yes |
 | Map Local | Yes | Pro | Yes | Yes | Addon |
 | Map Remote | Yes | Pro | Yes | Yes | Addon |
+| Reverse Proxy | Yes | Pro | Yes | Yes | Yes |
 | Breakpoints | Planned | Yes | Yes | Yes | Yes |
 | Mock responses | Yes (Local Override) | Pro | Yes | Yes | Addon |
 | Allow/Block list | Yes | Pro | Yes | Yes | Addon |
@@ -255,6 +256,30 @@ production API at a local build, or a staging host, without touching the client.
 - Managed in the **Map Remote** window (⇧⌘M) or headless with `proxymaxx-cli rules
   map-remote`.
 
+### Reverse Proxy
+
+Point a client that cannot use a proxy at a local port, and ProxyMaxx forwards it to a
+fixed upstream. Some clients ignore the system proxy or make configuring one awkward:
+command-line tools, embedded runtimes, an Android TV box. Give such a client
+`http://localhost:<local port>` instead and its traffic appears in the table like any
+other flow.
+
+- An **entry** names a local port, an upstream host and port, and a scheme for the
+  upstream connection. The client's own scheme is independent: `http://localhost:10000`
+  and `https://localhost:10000` both reach the listener, and the listener terminates
+  whichever it gets with the local root CA.
+- **Automatic ports.** An entry with no fixed local port picks a free one when it binds
+  and says which; a port already taken is reported and the entry stays bound to the next
+  free one rather than failing the proxy.
+- **Preserve Host** keeps the `Host` header the client sent. Off by default, because an
+  origin that routes on virtual hosts rejects an authority it does not serve.
+- Every rule applies to Reverse Proxy traffic — Map Local, Map Remote, the Allow/Block
+  lists and Protobuf — because the listener feeds the same forwarder as proxied traffic.
+- The captured flow keeps the URL and `Host` the client used and names the entry it came
+  through, so the inspector says *why* an answer came from that upstream.
+- Managed in the **Reverse Proxy** window (⇧⌘P) or headless with `proxymaxx-cli rules
+  reverse-proxy` and `proxymaxx-cli reverse-proxy on|off`.
+
 ### Diff
 
 Compare two captured exchanges side by side — two flows from the session, two entries
@@ -319,40 +344,6 @@ both in full.
 - A headless **CLI** that drives the same engine and rules, for scripts and AI agents. See
   [Command line](#command-line) and [cli/README.md](cli/README.md).
 - Verified end to end by integration tests that drive the proxy with real `curl`.
-
-## Roadmap
-
-Not yet implemented, ordered by how contained the change is.
-
-**Contained — no proxy-pipeline change:**
-
-1. **MCP server** — wraps the CLI surface that already exists over JSON-RPC; no engine
-   work, and every rule and flow command is already headless.
-2. ~~**Compose** — an outbound request builder; reuses the flow models and the inspector
-   rather than adding a relay path.~~ *Shipped: ⌘N, with a saved collection.*
-3. **GraphQL/Protobuf** — read-only body decoding in the inspector, alongside the JSON
-   and form renderers.
-
-**One choke point — a dial or a listener change:**
-
-4. **Reverse Proxy** — a second listener over the existing forwarder.
-5. **External/SOCKS proxy** — an upstream hop inside `connectUpstream`.
-6. **DNS Spoofing** — rules plus one dial override, and the TLS SNI that follows from it.
-
-**Cross-cutting — touches every transport surface:**
-
-7. **Network Throttling** — needs per-stream ordered pacing on HTTP/1.1 and on h2, where
-   frames for one stream cannot be delayed out of order.
-8. **Scripting (JavaScriptCore)** — a bridge on each surface: HTTP/1.1, the h2 relay, the
-   h2 client leg and WebSocket frames.
-9. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
-   held exchanges.
-
-The order follows blast radius. A `Contained` item needs no knowledge of the NIO
-pipeline. A `One choke point` item funnels through a single function but must be
-hardened across the three transports. A `Cross-cutting` item has to intervene at every
-relay path — `HTTPForwardHandler`, `HTTP2FrameRelay`, `HTTP2ProxyHandler`,
-`TunnelRelayHandler` — which is why the most requested of them come last.
 
 ## Quick start
 
@@ -575,7 +566,7 @@ Sources/
   ClientKit     Per-connection process attribution, app identity and icon lookup
   CertKit       Root CA and per-host leaf generation, caching, on-disk storage
   RuleKit       Wildcard matching, MatchingRule, SSLProxyingPolicy, Map Local and Map Remote
-                rules, Allow/Block rules, RuleStore
+                rules, Allow/Block rules, Reverse Proxy entries, RuleStore
   ProxyKit      NIO proxy engine: CONNECT, TLS MITM, opaque relay, HTTP/2 decode, flow recording
   SystemKit     networksetup system proxy, certificate trust, the browser bridge
   CodeGenKit    request code generation (Copy as cURL)
@@ -592,7 +583,7 @@ Tests/
   ClientKitTests    socket ownership matching and app identity
   RuleKitTests      matching rules, Map Local resolution, registry and IPC, session log
   ProxyKitTests     end-to-end MITM, HTTP/2 decode, h2c tunnels, opaque tunnel, plain HTTP,
-                    Map Local and WebSocket, driven with real curl and h2 clients
+                    Map Local, Reverse Proxy and WebSocket, driven with real curl and h2 clients
   SystemKitTests    the Android installer, browser bridge and CLI companion
 ```
 

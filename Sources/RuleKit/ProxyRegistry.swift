@@ -138,6 +138,8 @@ public enum CommandIPC {
         public let blockRule: BlockRule?
         /// `add`/`update` for the Map Remote list: the rule to insert or replace.
         public let mapRemoteRule: MapRemoteRule?
+        /// `add`/`update` for the Reverse Proxy entries: the entry to insert or replace.
+        public let inletRule: InletRule?
         /// Selector for `remove`, `enable`, `disable`; first present field wins.
         public let targetID: String?
         public let targetName: String?
@@ -164,6 +166,7 @@ public enum CommandIPC {
             rule: MapLocalRule? = nil,
             blockRule: BlockRule? = nil,
             mapRemoteRule: MapRemoteRule? = nil,
+            inletRule: InletRule? = nil,
             targetID: String? = nil,
             targetName: String? = nil,
             targetURL: String? = nil,
@@ -182,6 +185,7 @@ public enum CommandIPC {
             self.rule = rule
             self.blockRule = blockRule
             self.mapRemoteRule = mapRemoteRule
+            self.inletRule = inletRule
             self.targetID = targetID
             self.targetName = targetName
             self.targetURL = targetURL
@@ -211,6 +215,10 @@ public enum CommandIPC {
         public let mapRemoteRule: MapRemoteRule?
         /// The Map Remote rules a `list` request answered with, in evaluation order.
         public let mapRemoteRules: [MapRemoteRule]?
+        /// The Reverse Proxy entry an `add` or `update` inserted or replaced.
+        public let inletRule: InletRule?
+        /// The Reverse Proxy entries a `list` request answered with, in list order.
+        public let inletRules: [InletRule]?
         public let applied: Int?
         public let bundles: [MapLocalBundle]?
         public let bundle: MapLocalBundle?
@@ -226,6 +234,8 @@ public enum CommandIPC {
             blockRules: [BlockRule]? = nil,
             mapRemoteRule: MapRemoteRule? = nil,
             mapRemoteRules: [MapRemoteRule]? = nil,
+            inletRule: InletRule? = nil,
+            inletRules: [InletRule]? = nil,
             applied: Int? = nil,
             bundles: [MapLocalBundle]? = nil,
             bundle: MapLocalBundle? = nil,
@@ -240,6 +250,8 @@ public enum CommandIPC {
             self.blockRules = blockRules
             self.mapRemoteRule = mapRemoteRule
             self.mapRemoteRules = mapRemoteRules
+            self.inletRule = inletRule
+            self.inletRules = inletRules
             self.applied = applied
             self.bundles = bundles
             self.bundle = bundle

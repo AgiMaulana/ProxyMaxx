@@ -36,6 +36,8 @@ public final class ProxyEngine: @unchecked Sendable {
         static let upstreamDecoder = "proxymaxx.upstream-decoder"
         static let upstreamEncoder = "proxymaxx.upstream-encoder"
         static let socks = "proxymaxx.socks5"
+        static let inlet = "proxymaxx.inlet"
+        static let inletAcceptor = "proxymaxx.inlet-acceptor"
     }
 
     private let policyLock = NSLock()
@@ -124,6 +126,22 @@ public final class ProxyEngine: @unchecked Sendable {
             mapRemoteLock.lock()
             _mapRemoteRules = newValue
             mapRemoteLock.unlock()
+        }
+    }
+
+    private let inletLock = NSLock()
+    private var _inletRules: [InletRule] = []
+
+    /// The Reverse Proxy entries the engine should serve. Each enabled rule with a
+    /// reachable upstream gets its own listener; an empty list closes every one of them.
+    /// Safe to mutate from any thread.
+    public var inletRules: [InletRule] {
+        get { inletLock.lock(); defer { inletLock.unlock() }; return _inletRules }
+        set {
+            inletLock.lock()
+            _inletRules = newValue
+            inletLock.unlock()
+            syncInlets()
         }
     }
 
@@ -221,6 +239,12 @@ public final class ProxyEngine: @unchecked Sendable {
     private let logger: Logger
     private var serverChannel: Channel?
     private var socksChannel: Channel?
+    /// The Reverse Proxy listeners currently bound, keyed by rule id, with the rule they
+    /// were bound for so a changed rule rebinds.
+    private var inletChannels: [UUID: (rule: InletRule, channel: Channel)] = [:]
+    /// Guards `inletChannels`; `inletRules` is written from arbitrary threads and NIO
+    /// channel work must not race a snapshot of it.
+    private let inletChannelLock = NSLock()
     private let ownsGroup: Bool
     private var isGroupShutdown = false
     private let groupShutdownLock = NSLock()
@@ -324,6 +348,7 @@ public final class ProxyEngine: @unchecked Sendable {
             configuration.port = port
         }
         startSOCKS5()
+        syncInlets()
         logger.info("proxy listening", metadata: ["host": .string(configuration.host), "port": .stringConvertible(configuration.port)])
         onEvent?(.stateChanged(isRunning: true, port: configuration.port))
     }
@@ -379,6 +404,7 @@ public final class ProxyEngine: @unchecked Sendable {
         }
         socksChannel = nil
         boundSocksPort = nil
+        closeAllInlets()
         onEvent?(.stateChanged(isRunning: false, port: configuration.port))
     }
 
@@ -567,6 +593,208 @@ public final class ProxyEngine: @unchecked Sendable {
 
     // MARK: - Tunnel setup
 
+    // MARK: - Reverse Proxy listeners
+
+    /// Bind one listener per enabled Reverse Proxy entry and close the ones that are
+    /// gone or changed.
+    ///
+    /// Called on every `inletRules` write, so the engine serves exactly the list the
+    /// front-end holds. A bind failure is reported and skipped — one unreachable upstream
+    /// or a taken port must not take the HTTP proxy or the other entries down.
+    public func syncInlets() {
+        // Before `start()` there is nothing to serve into and the next `start()` calls
+        // this again; after `stop()` every listener is already closed.
+        guard serverChannel?.isActive == true else { return }
+        let desired = inletRules.filter { $0.isEnabled && $0.isActionable }
+
+        inletChannelLock.lock()
+        let current = inletChannels
+        inletChannelLock.unlock()
+
+        for (id, entry) in current {
+            guard let rule = desired.first(where: { $0.id == id }), rule == entry.rule else {
+                try? entry.channel.close().wait()
+                inletChannelLock.lock()
+                inletChannels.removeValue(forKey: id)
+                inletChannelLock.unlock()
+                continue
+            }
+        }
+
+        for rule in desired {
+            inletChannelLock.lock()
+            let alreadyServing = inletChannels[rule.id]?.rule == rule
+            inletChannelLock.unlock()
+            guard !alreadyServing else { continue }
+            do {
+                let channel = try bindInlet(rule)
+                inletChannelLock.lock()
+                inletChannels[rule.id] = (rule: rule, channel: channel)
+                inletChannelLock.unlock()
+                let port = channel.localAddress?.port ?? rule.localPort
+                let moved = rule.localPort == 0 || port == rule.localPort
+                    ? "" : " (port \(rule.localPort) was taken)"
+                logger.info("reverse proxy listening", metadata: [
+                    "entry": .string(rule.displayName),
+                    "port": .stringConvertible(port),
+                    "upstream": .string(rule.upstreamDescription),
+                ])
+                emit(.diagnostic("reverse proxy \(rule.displayName) on 127.0.0.1:\(port) → \(rule.upstreamDescription)\(moved)"))
+            } catch {
+                emit(.diagnostic("reverse proxy \(rule.displayName) could not listen on port \(rule.localPort): \(error)"))
+            }
+        }
+    }
+
+    /// The port each Reverse Proxy entry actually bound, keyed by rule id. Differs from
+    /// the rule's `localPort` when the rule asked for any free port.
+    public var boundInletPorts: [UUID: Int] {
+        inletChannelLock.lock(); defer { inletChannelLock.unlock() }
+        return inletChannels.compactMapValues { $0.channel.localAddress?.port }
+    }
+
+    private func bindInlet(_ rule: InletRule) throws -> Channel {
+        let bootstrap = ServerBootstrap(group: group)
+            .serverChannelOption(ChannelOptions.backlog, value: 128)
+            .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
+            .childChannelInitializer { [weak self] channel in
+                guard let self else {
+                    return channel.eventLoop.makeFailedFuture(ProxyKitError.tlsSetup("engine deallocated"))
+                }
+                return self.resolveClientApp(for: channel).flatMap { clientApp in
+                    let binding = InletBinding(rule: rule, localPort: rule.localPort)
+                    let acceptor = InletAcceptor(engine: self, binding: binding, clientApp: clientApp)
+                    return channel.pipeline.addHandler(acceptor, name: HandlerName.inletAcceptor)
+                }
+            }
+        return try bootstrap.bind(host: "127.0.0.1", port: rule.localPort).wait()
+    }
+
+    private func closeAllInlets() {
+        inletChannelLock.lock()
+        let channels = inletChannels
+        inletChannels.removeAll()
+        inletChannelLock.unlock()
+        for entry in channels.values {
+            try? entry.channel.close().wait()
+        }
+    }
+
+    /// Turn a classified Reverse Proxy connection into the forwarding pipeline.
+    ///
+    /// A reverse-proxy client speaks the origin's protocol directly, so there is no
+    /// `CONNECT` and no MITM negotiation to run: a TLS client is terminated with a leaf
+    /// certificate named for its SNI (or the local address it dialled, for an IP
+    /// literal), a plaintext client is parsed as HTTP/1.1, and both reach the same
+    /// `HTTPForwardHandler` that serves proxied traffic — so every rule applies.
+    func beginInlet(
+        channel: Channel,
+        binding: InletBinding,
+        clientApp: ClientApp?,
+        isTLS: Bool,
+        replay: @escaping () -> ByteBuffer?
+    ) {
+        let pipeline = channel.pipeline
+        let frontend = HTTPForwardHandler(engine: self, inlet: binding, clientApp: clientApp)
+
+        guard isTLS else {
+            let chain = removeHandlers([HandlerName.inletAcceptor], from: channel)
+                .flatMap { pipeline.addHandler(HTTPResponseEncoder(), name: HandlerName.encoder) }
+                .flatMap { pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder()), name: HandlerName.decoder) }
+                .flatMap { pipeline.addHandler(frontend, name: HandlerName.frontend) }
+                .flatMap { Self.replay(replay(), into: channel) }
+                .flatMap { channel.setOption(ChannelOptions.autoRead, value: true) }
+            chain.whenComplete { result in
+                switch result {
+                case .success:
+                    channel.read()
+                case .failure(let error):
+                    self.emit(.diagnostic("reverse proxy setup failed [\(binding.rule.displayName)]: \(error)"))
+                    channel.close(promise: nil)
+                }
+            }
+            return
+        }
+
+        // The leaf must be named for what the client verified: the SNI it sent, or the
+        // address it dialled when it sent none (a client connecting to an IP literal
+        // sends no SNI, and only an IP SAN verifies).
+        let fallbackHost = channel.localAddress?.ipAddress ?? "localhost"
+        let sniffer = ClientHelloSniffer { [weak self, weak channel] sniffer, outcome in
+            guard let self, let channel else { return }
+            let serverName: String?
+            if case .complete(_, let name) = outcome, let name, !name.isEmpty {
+                serverName = name
+            } else {
+                serverName = nil
+            }
+            let certificateHost = serverName ?? fallbackHost
+            Task {
+                do {
+                    let context = try await self.mitmContext(forHost: certificateHost)
+                    channel.eventLoop.execute {
+                        self.installInletTLS(
+                            channel: channel,
+                            context: context,
+                            sniffer: sniffer,
+                            frontend: frontend,
+                            ruleName: binding.rule.displayName
+                        )
+                    }
+                } catch {
+                    self.emit(.diagnostic("reverse proxy TLS setup failed [\(binding.rule.displayName)]: \(error)"))
+                    channel.close(promise: nil)
+                }
+            }
+        }
+
+        let chain = removeHandlers([HandlerName.inletAcceptor], from: channel)
+            .flatMap { pipeline.addHandler(sniffer, name: HandlerName.clientHello, position: .first) }
+            .flatMap { Self.replay(replay(), into: channel) }
+            .flatMap { channel.setOption(ChannelOptions.autoRead, value: true) }
+        chain.whenComplete { result in
+            switch result {
+            case .success:
+                channel.read()
+            case .failure(let error):
+                self.emit(.diagnostic("reverse proxy setup failed [\(binding.rule.displayName)]: \(error)"))
+                channel.close(promise: nil)
+            }
+        }
+    }
+
+    /// Install the TLS handler named for the certificate host, replay the buffered
+    /// ClientHello into it, and put the HTTP/1.1 stack behind it.
+    private func installInletTLS(
+        channel: Channel,
+        context: NIOSSLContext,
+        sniffer: ClientHelloSniffer,
+        frontend: ChannelHandler,
+        ruleName: String
+    ) {
+        let pipeline = channel.pipeline
+        let chain = channel.setOption(ChannelOptions.autoRead, value: false)
+            .flatMap { pipeline.addHandler(NIOSSLServerHandler(context: context), name: HandlerName.mitmSSL, position: .first) }
+            .flatMap { Self.replay(sniffer.takeBuffered(), into: channel) }
+            .flatMap { pipeline.removeHandler(sniffer) }
+            .flatMap { pipeline.addHandler(frontend, name: HandlerName.frontend) }
+            .flatMap { pipeline.addHandler(HTTPResponseEncoder(), name: HandlerName.encoder, position: .before(frontend)) }
+            .flatMap { pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder()), name: HandlerName.decoder, position: .before(frontend)) }
+            .flatMap { channel.setOption(ChannelOptions.autoRead, value: true) }
+
+        chain.whenComplete { result in
+            switch result {
+            case .success:
+                channel.read()
+            case .failure(let error):
+                self.emit(.diagnostic("reverse proxy setup failed [\(ruleName)]: \(error)"))
+                channel.close(promise: nil)
+            }
+        }
+    }
+
     /// Hand a client channel over to an intercepted tunnel.
     ///
     /// `frontend` is where the decrypted HTTP is delivered and must already be installed.
@@ -644,7 +872,7 @@ public final class ProxyEngine: @unchecked Sendable {
         clientApp: ClientApp?
     ) {
         precondition(channel.eventLoop.inEventLoop)
-        guard case .complete(let protocols) = outcome, protocols.contains("h2") else {
+        guard case .complete(let protocols, _) = outcome, protocols.contains("h2") else {
             // The client never offered h2 (or the hello was not recognizable as one).
             // Advertise nothing — byte-for-byte the handshake that existed before this
             // change — and let the HTTP/1.1 pipeline run as always.

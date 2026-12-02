@@ -51,6 +51,18 @@ enum ToolCommand {
         note("map local \(action == "on" ? "enabled" : "disabled")")
     }
 
+    /// `proxymaxx-cli reverse-proxy on|off` — the Reverse Proxy master switch. The
+    /// entries themselves live in `rules reverse-proxy`, like every other tool.
+    static func reverseProxy(_ arguments: Arguments) async throws {
+        guard let action = arguments.positional.first, action == "on" || action == "off" else {
+            throw CLIError("reverse-proxy needs on or off", hint: "list the entries with `rules reverse-proxy list`")
+        }
+        try await RulesCommand.setToolSwitch(
+            fileTool: "reverse-proxy", enabled: action == "on", arguments: arguments
+        )
+        note("reverse proxy \(action == "on" ? "enabled" : "disabled")")
+    }
+
     /// `proxymaxx-cli clear-session` — empty the app's captured flows. Over IPC when the app
     /// owns the engine; a headless `serve` keeps no session, so there is nothing to clear.
     static func clearSession() async throws {

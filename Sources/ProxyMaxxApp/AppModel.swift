@@ -411,6 +411,8 @@ final class AppModel: ObservableObject {
     @Published var showMapLocalWindow = false
     @Published var showBlockListWindow = false
     @Published var showMapRemoteWindow = false
+    /// The Reverse Proxy window: local listeners forwarding to fixed upstreams.
+    @Published var showInletWindow = false
     /// The Diff window, with the flow the table handed over as its left side.
     @Published var showDiffWindow = false
     @Published var diffSeed: Flow?
@@ -757,6 +759,7 @@ final class AppModel: ObservableObject {
         engine?.blockListRules = ruleStore.effectiveBlockListRules
         engine?.allowListRules = ruleStore.effectiveAllowListRules
         engine?.mapRemoteRules = ruleStore.effectiveMapRemoteRules
+        engine?.inletRules = ruleStore.effectiveInletRules
     }
 
     func mapFlowToMapLocal(_ flow: Flow) {
@@ -1795,6 +1798,17 @@ final class AppModel: ObservableObject {
 
     /// Apply one CLI request against the live state, then answer the waiting CLI.
     /// Selectors mirror the CLI's: id, then name, then URL, all case-insensitive.
+    /// The Reverse Proxy entries a selector names: id, then name, then upstream.
+    private func matchingInletIndices(_ message: CommandIPC.Message) -> [Int] {
+        ruleStore.inletRules.indices.filter { index in
+            let rule = ruleStore.inletRules[index]
+            if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
+            if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            if let url = message.targetURL, rule.upstreamHost.caseInsensitiveCompare(url) == .orderedSame { return true }
+            return false
+        }
+    }
+
     private func consumeCommandRequests() {
         for (url, message) in CommandIPC.pendingMessages() {
             let result = applyCommandMessage(message)
@@ -1821,6 +1835,14 @@ final class AppModel: ObservableObject {
 
         switch message.op {
         case .add:
+            // A rule carried in `inletRule` belongs to the Reverse Proxy entries.
+            if let rule = message.inletRule, message.tool == "reverse-proxy" {
+                guard InletMatcher.conflict(port: rule.localPort, in: ruleStore.inletRules, excluding: rule.id) == nil else {
+                    return fail("local port \(rule.localPort) is already used by another entry")
+                }
+                ruleStore.addInletRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, inletRule: rule)
+            }
             // A rule carried in `mapRemoteRule` belongs to the Map Remote list.
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 ruleStore.addMapRemoteRule(rule)
@@ -1836,6 +1858,16 @@ final class AppModel: ObservableObject {
             ruleStore.addMapLocalRule(rule)
             return CommandIPC.Result(id: message.id, ok: true, rule: rule)
         case .update:
+            if let rule = message.inletRule, message.tool == "reverse-proxy" {
+                guard ruleStore.inletRules.contains(where: { $0.id == rule.id }) else {
+                    return fail("no entry with id \(rule.id.uuidString)")
+                }
+                guard InletMatcher.conflict(port: rule.localPort, in: ruleStore.inletRules, excluding: rule.id) == nil else {
+                    return fail("local port \(rule.localPort) is already used by another entry")
+                }
+                ruleStore.updateInletRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, inletRule: rule)
+            }
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 guard ruleStore.mapRemoteRules.contains(where: { $0.id == rule.id }) else {
                     return fail("no rule with id \(rule.id.uuidString)")
@@ -1857,6 +1889,12 @@ final class AppModel: ObservableObject {
             ruleStore.updateMapLocalRule(rule)
             return CommandIPC.Result(id: message.id, ok: true, rule: rule)
         case .remove:
+            if message.tool == "reverse-proxy" {
+                let ids = Set(matchingInletIndices(message).map { ruleStore.inletRules[$0].id })
+                guard !ids.isEmpty else { return fail("no entry matches the selector") }
+                ruleStore.removeInletRules(ids: ids)
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
             if message.tool == "map-remote" {
                 let ids = Set(matchingMapRemoteIndices(message).map { ruleStore.mapRemoteRules[$0].id })
                 guard !ids.isEmpty else { return fail("no rule matches the selector") }
@@ -1875,6 +1913,16 @@ final class AppModel: ObservableObject {
             return CommandIPC.Result(id: message.id, ok: true)
         case .enable, .disable:
             let enabled = message.op == .enable
+            if message.tool == "reverse-proxy" {
+                let indices = matchingInletIndices(message)
+                guard !indices.isEmpty else { return fail("no entry matches the selector") }
+                for index in indices {
+                    var rule = ruleStore.inletRules[index]
+                    rule.isEnabled = enabled
+                    ruleStore.updateInletRule(rule)
+                }
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
             if message.tool == "map-remote" {
                 let indices = matchingMapRemoteIndices(message)
                 guard !indices.isEmpty else { return fail("no rule matches the selector") }
@@ -1927,6 +1975,8 @@ final class AppModel: ObservableObject {
                 ruleStore.isAllowListEnabled = enabled
             case "map-remote":
                 ruleStore.isMapRemoteEnabled = enabled
+            case "reverse-proxy":
+                ruleStore.isInletEnabled = enabled
             default:
                 return fail("this build has no tool named '\(tool)'")
             }
@@ -1995,6 +2045,9 @@ final class AppModel: ObservableObject {
             // Map Local.
             if message.tool == "map-remote" {
                 return CommandIPC.Result(id: message.id, ok: true, mapRemoteRules: ruleStore.mapRemoteRules)
+            }
+            if message.tool == "reverse-proxy" {
+                return CommandIPC.Result(id: message.id, ok: true, inletRules: ruleStore.inletRules)
             }
             if let list = blockList(message.tool) {
                 return CommandIPC.Result(id: message.id, ok: true, blockRules: ruleStore.blockRules(list))

@@ -11,12 +11,14 @@ import RuleKit
 /// `CommandIPC` when the app owns the proxy, the shared rule file otherwise.
 enum RulesCommand {
     /// Tools with a working rule set behind them.
-    static let supportedTools = ["map-local", "map-remote", "ssl-proxying", "block-list", "allow-list", "protobuf"]
+    static let supportedTools = [
+        "map-local", "map-remote", "ssl-proxying", "block-list", "allow-list",
+        "protobuf", "reverse-proxy",
+    ]
     /// Every tool the shipped CLI names, so an agent gets the same vocabulary here and a
     /// precise "not in this build" instead of "unknown command" for the rest.
     static let knownTools = supportedTools + [
-        "breakpoint", "scripting", "network-condition",
-        "reverse-proxy", "dns-spoofing",
+        "breakpoint", "scripting", "network-condition", "dns-spoofing",
     ]
 
     static func run(_ arguments: Arguments) async throws {
@@ -37,13 +39,14 @@ enum RulesCommand {
                 tool: tool,
                 action: action,
                 code: "unsupported",
-                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list and ssl-proxying are implemented."
+                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy and ssl-proxying are implemented."
             )
         }
         switch tool {
         case "map-local": try await mapLocal(action: action, arguments: rest)
         case "map-remote": try await mapRemote(action: action, arguments: rest)
         case "protobuf": try await protobuf(action: action, arguments: rest)
+        case "reverse-proxy": try await inlet(action: action, arguments: rest)
         case "block-list": try await blockList(tool: tool, list: .block, action: action, arguments: rest)
         case "allow-list": try await blockList(tool: tool, list: .allow, action: action, arguments: rest)
         default: try await sslProxying(action: action, arguments: rest)
@@ -770,6 +773,199 @@ enum RulesCommand {
         return (MapRemoteDestination(scheme: scheme, host: host, port: port), path)
     }
 
+
+    // MARK: - Reverse Proxy
+
+    private static func inlet(action: String, arguments: Arguments) async throws {
+        switch action {
+        case "list": try await listInlet(arguments)
+        case "get": try await getInlet(arguments)
+        case "create": try await createInlet(arguments)
+        case "update": try await updateInlet(arguments)
+        case "delete": try await deleteInlet(arguments)
+        case "enable": try await setInletEnabled(arguments, enabled: true)
+        case "disable": try await setInletEnabled(arguments, enabled: false)
+        default:
+            throw CLIError("reverse-proxy has no '\(action)' action", hint: "list|get|create|update|delete|enable|disable")
+        }
+    }
+
+    /// The entries and the master switch, from the app when it owns the engine and from
+    /// the rule file otherwise — the same transport the other tools use.
+    private static func inletSnapshot(_ arguments: Arguments) async throws -> (rules: [InletRule], enabled: Bool) {
+        guard RuleCommand.appOwned(for: arguments) else {
+            let file = try RuleCommand.loadRulesFile(RuleCommand.resolveRulesFile(arguments))
+            return (file.inletRules, file.isInletEnabled)
+        }
+        guard let result = try await RuleCommand.deliver(.listBundles, tool: "reverse-proxy"),
+              let rules = result.inletRules else {
+            throw CLIError("the GUI app did not return its live Reverse Proxy entries")
+        }
+        return (rules, true)
+    }
+
+    private static func listInlet(_ arguments: Arguments) async throws {
+        let snapshot = try await inletSnapshot(arguments)
+        var rules = snapshot.rules
+        if let only = try boolValue(arguments, "enabled") {
+            rules = rules.filter { $0.isEnabled == only }
+        }
+        RulesEnvelope.emit(
+            tool: "reverse-proxy",
+            action: "list",
+            data: ["enabled": snapshot.enabled, "rules": rules.map(InletJSON.object)]
+        )
+    }
+
+    private static func getInlet(_ arguments: Arguments) async throws {
+        let snapshot = try await inletSnapshot(arguments)
+        guard let id = idArgument(arguments),
+              let rule = snapshot.rules.first(where: { $0.id == id })
+        else {
+            RulesEnvelope.fail(tool: "reverse-proxy", action: "get", code: "not_found", message: "no entry with that id")
+        }
+        RulesEnvelope.emit(tool: "reverse-proxy", action: "get", data: InletJSON.object(rule))
+    }
+
+    private static func createInlet(_ arguments: Arguments) async throws {
+        var rule = InletRule()
+        if let input = arguments.value("input") {
+            try InletJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        if let upstream = arguments.positional.first {
+            let parsed = InletJSON.parseUpstream(upstream)
+            // A positional upstream wins over `--input`'s host and port, but keeps the
+            // local port and preserve flag a payload set.
+            rule.upstreamHost = parsed.upstreamHost
+            rule.upstreamPort = parsed.upstreamPort
+            rule.upstreamScheme = parsed.upstreamScheme
+        }
+        try applyInletFlags(arguments, to: &rule)
+
+        guard !rule.upstreamHost.isEmpty else {
+            RulesEnvelope.fail(
+                tool: "reverse-proxy", action: "create", code: "invalid_input",
+                message: "create needs an upstream, e.g. `rules reverse-proxy create httpbin.org:443 --local-port 10000`"
+            )
+        }
+        if let duplicate = InletMatcher.conflict(port: rule.localPort, in: try await inletSnapshot(arguments).rules, excluding: nil) {
+            RulesEnvelope.fail(
+                tool: "reverse-proxy", action: "create", code: "invalid_input",
+                message: "local port \(rule.localPort) is already used by '\(duplicate.displayName)'"
+            )
+        }
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.add, inletRule: rule, tool: "reverse-proxy")?.inletRule ?? rule
+        } else {
+            let url = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(url)
+            file.inletRules.append(rule)
+            try file.write(to: url)
+        }
+        RulesEnvelope.emit(tool: "reverse-proxy", action: "create", data: InletJSON.object(rule))
+    }
+
+    private static func updateInlet(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "reverse-proxy", action: "update", code: "invalid_input", message: "update needs an entry id")
+        }
+        let path = RuleCommand.resolveRulesFile(arguments)
+        let snapshot = try await inletSnapshot(arguments)
+        guard var rule = snapshot.rules.first(where: { $0.id == id }) else {
+            RulesEnvelope.fail(tool: "reverse-proxy", action: "update", code: "not_found", message: "no entry with id \(id.uuidString)")
+        }
+        if let input = arguments.value("input") {
+            try InletJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        if let upstream = arguments.positional.dropFirst().first {
+            let parsed = InletJSON.parseUpstream(upstream)
+            rule.upstreamHost = parsed.upstreamHost
+            rule.upstreamPort = parsed.upstreamPort
+            rule.upstreamScheme = parsed.upstreamScheme
+        }
+        try applyInletFlags(arguments, to: &rule)
+
+        if let duplicate = InletMatcher.conflict(port: rule.localPort, in: snapshot.rules, excluding: rule.id) {
+            RulesEnvelope.fail(
+                tool: "reverse-proxy", action: "update", code: "invalid_input",
+                message: "local port \(rule.localPort) is already used by '\(duplicate.displayName)'"
+            )
+        }
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.update, inletRule: rule, tool: "reverse-proxy")?.inletRule ?? rule
+        } else {
+            var file = try RuleCommand.loadRulesFile(path)
+            guard let index = file.inletRules.firstIndex(where: { $0.id == id }) else {
+                RulesEnvelope.fail(tool: "reverse-proxy", action: "update", code: "not_found", message: "no entry with id \(id.uuidString)")
+            }
+            file.inletRules[index] = rule
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "reverse-proxy", action: "update", data: InletJSON.object(rule))
+    }
+
+    private static func deleteInlet(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "reverse-proxy", action: "delete", code: "invalid_input", message: "delete needs an entry id")
+        }
+        if RuleCommand.appOwned(for: arguments) {
+            _ = try await RuleCommand.deliver(
+                .remove, target: RuleCommand.Selector(id: id, name: nil, url: nil), tool: "reverse-proxy"
+            )
+        } else {
+            let path = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(path)
+            file.inletRules.removeAll { $0.id == id }
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "reverse-proxy", action: "delete", data: ["id": id.uuidString])
+    }
+
+    /// With an id, flip one entry; without one, flip the tool's master switch.
+    private static func setInletEnabled(_ arguments: Arguments, enabled: Bool) async throws {
+        if let id = idArgument(arguments) {
+            if RuleCommand.appOwned(for: arguments) {
+                _ = try await RuleCommand.deliver(
+                    enabled ? .enable : .disable,
+                    target: RuleCommand.Selector(id: id, name: nil, url: nil),
+                    tool: "reverse-proxy"
+                )
+            } else {
+                let path = RuleCommand.resolveRulesFile(arguments)
+                var file = try RuleCommand.loadRulesFile(path)
+                guard let index = file.inletRules.firstIndex(where: { $0.id == id }) else {
+                    RulesEnvelope.fail(tool: "reverse-proxy", action: enabled ? "enable" : "disable", code: "not_found", message: "no entry with id \(id.uuidString)")
+                }
+                file.inletRules[index].isEnabled = enabled
+                try file.write(to: path)
+            }
+            RulesEnvelope.emit(tool: "reverse-proxy", action: enabled ? "enable" : "disable", data: ["id": id.uuidString, "enabled": enabled])
+            return
+        }
+        try await setToolSwitch(fileTool: "reverse-proxy", enabled: enabled, arguments: arguments)
+        RulesEnvelope.emit(tool: "reverse-proxy", action: enabled ? "enable" : "disable", data: ["enabled": enabled])
+    }
+
+    private static func applyInletFlags(_ arguments: Arguments, to rule: inout InletRule) throws {
+        if let name = arguments.value("name") { rule.name = name }
+        if let enabled = try boolValue(arguments, "enabled") { rule.isEnabled = enabled }
+        if let preserve = try boolValue(arguments, "preserve-host") { rule.keepsClientHost = preserve }
+        if let localPort = arguments.value("local-port").flatMap(Int.init) {
+            guard (0...65535).contains(localPort) else {
+                throw CLIError("--local-port must be 0 (automatic) or 1–65535")
+            }
+            rule.localPort = localPort
+        }
+        if let scheme = arguments.value("scheme") { rule.upstreamScheme = InletRule.normalizeScheme(scheme) }
+        if let host = arguments.value("host") { rule.upstreamHost = host.trimmingCharacters(in: .whitespaces) }
+        if let port = arguments.value("port").flatMap(Int.init) {
+            guard (1...65535).contains(port) else { throw CLIError("--port must be between 1 and 65535") }
+            rule.upstreamPort = port
+        }
+    }
+
     // MARK: - SSL Proxying
 
     private static func sslProxying(action: String, arguments: Arguments) async throws {
@@ -841,6 +1037,7 @@ enum RulesCommand {
             case "block-list": file.isBlockListEnabled = enabled
             case "allow-list": file.isAllowListEnabled = enabled
             case "map-remote": file.isMapRemoteEnabled = enabled
+            case "reverse-proxy": file.isInletEnabled = enabled
             default: file.isSSLProxyingEnabled = enabled
             }
             try file.write(to: path)

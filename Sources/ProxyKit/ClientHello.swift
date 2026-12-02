@@ -18,8 +18,9 @@ enum ClientHello {
     enum InspectResult: Equatable {
         /// A ClientHello was present and completely buffered. The payloads are its ALPN
         /// offers in the order the client prefers them; an empty list means the hello
-        /// carried no ALPN extension.
-        case complete(protocols: [String])
+        /// carried no ALPN extension. `serverName` is the SNI host, when the client sent
+        /// one — a Reverse Proxy listener names its leaf certificate from it.
+        case complete(protocols: [String], serverName: String?)
         /// Not enough bytes to decide; the next tunnel read may change the answer.
         case needMore
         /// These bytes are definitely not a ClientHello (wrong record or handshake type).
@@ -32,6 +33,8 @@ enum ClientHello {
     private static let clientHelloType: UInt8 = 0x01
     /// ALPN protocol list extension (RFC 7301 §4).
     private static let alpnExtensionType: UInt16 = 0x0010
+    /// Server name indication (RFC 6066 §3).
+    private static let serverNameExtensionType: UInt16 = 0x0000
 
     /// TLS record header (type + version + 16-bit length).
     private static let recordHeaderLength = 5
@@ -88,6 +91,8 @@ enum ClientHello {
         guard let extensionsLength: UInt16 = bytes.readInteger() else { return .notAClientHello }
 
         var remaining = Int(extensionsLength)
+        var protocols: [String] = []
+        var serverName: String?
         while remaining >= 4 {
             guard let type: UInt16 = bytes.readInteger(),
                   let length: UInt16 = bytes.readInteger(),
@@ -95,15 +100,41 @@ enum ClientHello {
             else { return .notAClientHello }
             remaining -= 4 + Int(length)
 
-            if type == alpnExtensionType {
-                return parseALPNList(bytes: &bytes, payloadLength: Int(length)).map { .complete(protocols: $0) }
-                    ?? .notAClientHello
+            switch type {
+            case alpnExtensionType:
+                guard let parsed = parseALPNList(bytes: &bytes, payloadLength: Int(length)) else {
+                    return .notAClientHello
+                }
+                protocols = parsed
+            case serverNameExtensionType:
+                serverName = parseServerName(bytes: &bytes, payloadLength: Int(length))
+            default:
+                guard bytes.readBytes(length: Int(length)) != nil else { return .notAClientHello }
             }
-            guard bytes.readBytes(length: Int(length)) != nil else { return .notAClientHello }
         }
         // A well-formed ClientHello without an ALPN extension (or with a trailing
         // fragment too short to be one) simply offers nothing.
-        return .complete(protocols: [])
+        return .complete(protocols: protocols, serverName: serverName)
+    }
+
+    /// ServerNameList: a 16-bit total length, then one or more typed, length-prefixed
+    /// names. Only `host_name` (type 0) is meaningful here; anything else is skipped.
+    private static func parseServerName(bytes: inout ByteBuffer, payloadLength: Int) -> String? {
+        guard payloadLength >= 2, let listLength: UInt16 = bytes.readInteger(),
+              Int(listLength) == payloadLength - 2
+        else { return nil }
+
+        var remaining = Int(listLength)
+        while remaining >= 3 {
+            guard let nameType: UInt8 = bytes.readInteger(),
+                  let nameLength: UInt16 = bytes.readInteger(),
+                  Int(nameLength) <= remaining - 3,
+                  let name = bytes.readBytes(length: Int(nameLength))
+            else { return nil }
+            remaining -= 3 + Int(nameLength)
+            if nameType == 0 { return String(decoding: name, as: UTF8.self) }
+        }
+        return nil
     }
 
     /// protocol_name_list: a 16-byte total length, then length-prefixed name entries.
