@@ -41,7 +41,8 @@
 "common.host" = "Host";
 "common.path" = "Path";
 "common.size" = "Size";
-"common.time" = "Time";
+"common.time" = "Duration";
+"common.timestamp" = "Timestamp";
 "common.client" = "Client";
 "common.name" = "Name";
 "common.url" = "URL";

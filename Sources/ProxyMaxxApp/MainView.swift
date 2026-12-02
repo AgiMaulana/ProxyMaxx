@@ -590,6 +590,12 @@ struct MainView: View {
                 }
             }
 
+            TableColumn("common.timestamp") { flow in
+                Text(TimeFormatting.clockTime(flow.timing.start))
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .width(96)
+
             TableColumn("common.size") { flow in
                 Text(Self.sizeText(flow))
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()
