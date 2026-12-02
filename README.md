@@ -52,7 +52,7 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 | Breakpoints | Planned | Yes | Yes | Yes | Yes |
 | Mock responses | Yes (Local Override) | Pro | Yes | Yes | Addon |
 | Allow/Block list | Yes | Pro | Yes | Yes | Addon |
-| Scripting | Planned | Planned | Yes | Yes | Python |
+| Scripting | Yes (JavaScript) | Planned | Yes | Yes | Python |
 | Android emulator setup | One click | One click | Manual | Manual | Manual |
 | Android CA injection | One click | Pro | No | Manual | No |
 | Frida unpinning | No | Pro | No | Yes | Addon |
@@ -328,6 +328,35 @@ connection is tested the way a user on a train will meet it.
   `proxymaxx-cli rules throttling` and `proxymaxx-cli throttling on|off`. The shipped CLI's
   `network-condition` name is accepted as the same tool.
 
+### Scripting
+
+Run JavaScript over matched requests and responses without leaving the app — the
+rewrite-and-stub layer a debugging proxy exists for.
+
+- A rule matches like every other tool (URL pattern, style, optional method) and runs a
+  **request script** before the request is dialled and a **response script** on what came
+  back. Either phase can be empty, so a rule can edit only the request, only the response,
+  or both.
+- The globals are plain objects: `request` carries `method`, `scheme`, `host`, `port`,
+  `path`, `headers` (`[{ name, value }]`) and `body`; `response` carries `status`,
+  `headers` and `body`. Mutate them and the edit is what goes on the wire.
+- **Assign `response` in a request script to answer without a dial**, which is how a stub
+  or an injected error is written. The origin never sees the request.
+- A body the script rewrites is **reframed by the proxy**: any stale `Content-Length` or
+  `Transfer-Encoding` the origin sent is dropped and replaced with a length that matches
+  what the client actually receives.
+- **A broken script never breaks the traffic it inspects.** A throw or a runaway loop is
+  reported as a diagnostic and the exchange is forwarded unchanged; scripts run under an
+  execution-time limit, so a `while (true)` cannot wedge the proxy.
+- Scripts run on HTTP/1.1 and on decoded HTTP/2 tunnels. A request rewrite needs the
+  HEADERS block re-encoded, which the h2 relay cannot do from here, so a rewrite on an h2
+  stream is reported and the original request is forwarded; response scripts and scripted
+  answers work on both.
+- The captured flow says **`Scripted by`** and the rule's name, so the inspector explains
+  why a response is not what the origin produced.
+- Managed in the **Scripting** window (⇧⌘J) or headless with `proxymaxx-cli rules
+  scripting` and `proxymaxx-cli scripting on|off`.
+
 ### Diff
 
 Compare two captured exchanges side by side — two flows from the session, two entries
@@ -418,9 +447,7 @@ Not yet implemented, ordered by how contained the change is.
 
 **Cross-cutting — touches every transport surface:**
 
-2. **Scripting (JavaScriptCore)** — a bridge on each surface: HTTP/1.1, the h2 relay, the
-   h2 client leg and WebSocket frames.
-3. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
+2. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
    held exchanges.
 
 The order follows blast radius. A `Contained` item needs no knowledge of the NIO
@@ -650,8 +677,9 @@ Sources/
   CertKit       Root CA and per-host leaf generation, caching, on-disk storage
   RuleKit       Wildcard matching, MatchingRule, SSLProxyingPolicy, Map Local and Map Remote
                 rules, Allow/Block rules, Reverse Proxy entries, Network Throttling
-                rules, RuleStore
-  ProxyKit      NIO proxy engine: CONNECT, TLS MITM, opaque relay, HTTP/2 decode, flow recording
+                rules, Scripting rules, RuleStore
+  ProxyKit      NIO proxy engine: CONNECT, TLS MITM, opaque relay, HTTP/2 decode, flow
+                recording, JavaScriptCore scripting runtime
   SystemKit     networksetup system proxy, certificate trust, the browser bridge
   CodeGenKit    request code generation (Copy as cURL)
   Branding      the app icon and accent

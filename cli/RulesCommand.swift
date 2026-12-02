@@ -13,12 +13,12 @@ enum RulesCommand {
     /// Tools with a working rule set behind them.
     static let supportedTools = [
         "map-local", "map-remote", "ssl-proxying", "block-list", "allow-list",
-        "protobuf", "reverse-proxy", "dns-spoofing", "throttling",
+        "protobuf", "reverse-proxy", "dns-spoofing", "throttling", "scripting",
     ]
     /// Every tool the shipped CLI names, so an agent gets the same vocabulary here and a
     /// precise "not in this build" instead of "unknown command" for the rest.
     static let knownTools = supportedTools + [
-        "breakpoint", "scripting", "network-condition",
+        "breakpoint", "network-condition",
     ]
 
     /// The shipped CLI calls this tool `network-condition`; this build ships it as
@@ -47,7 +47,7 @@ enum RulesCommand {
                 tool: tool,
                 action: action,
                 code: "unsupported",
-                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy, dns-spoofing, throttling and ssl-proxying are implemented."
+                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy, dns-spoofing, throttling, scripting and ssl-proxying are implemented."
             )
         }
         switch tool {
@@ -56,6 +56,7 @@ enum RulesCommand {
         case "protobuf": try await protobuf(action: action, arguments: rest)
         case "reverse-proxy": try await inlet(action: action, arguments: rest)
         case "dns-spoofing": try await dnsSpoofing(action: action, arguments: rest)
+        case "scripting": try await scripting(action: action, arguments: rest)
         case "throttling": try await throttling(action: action, arguments: rest)
         case "block-list": try await blockList(tool: tool, list: .block, action: action, arguments: rest)
         case "allow-list": try await blockList(tool: tool, list: .allow, action: action, arguments: rest)
@@ -1325,6 +1326,201 @@ enum RulesCommand {
         }
     }
 
+    // MARK: - Scripting
+
+    private static func scripting(action: String, arguments: Arguments) async throws {
+        switch action {
+        case "list": try await listScripting(arguments)
+        case "get": try await getScripting(arguments)
+        case "create": try await createScripting(arguments)
+        case "update": try await updateScripting(arguments)
+        case "delete": try await deleteScripting(arguments)
+        case "enable": try await setScriptingEnabled(arguments, enabled: true)
+        case "disable": try await setScriptingEnabled(arguments, enabled: false)
+        default:
+            throw CLIError("scripting has no '\(action)' action", hint: "list|get|create|update|delete|enable|disable")
+        }
+    }
+
+    /// The rules and the master switch, from the app when it owns the engine and from the
+    /// rule file otherwise — the same transport the other tools use.
+    private static func scriptingSnapshot(_ arguments: Arguments) async throws -> (rules: [ScriptRule], enabled: Bool) {
+        guard RuleCommand.appOwned(for: arguments) else {
+            let file = try RuleCommand.loadRulesFile(RuleCommand.resolveRulesFile(arguments))
+            return (file.scriptRules, file.isScriptingEnabled)
+        }
+        guard let result = try await RuleCommand.deliver(.listBundles, tool: "scripting"),
+              let rules = result.scriptRules else {
+            throw CLIError("the GUI app did not return its live scripting rules")
+        }
+        return (rules, true)
+    }
+
+    private static func listScripting(_ arguments: Arguments) async throws {
+        let snapshot = try await scriptingSnapshot(arguments)
+        var rules = snapshot.rules
+        if let only = try boolValue(arguments, "enabled") {
+            rules = rules.filter { $0.isEnabled == only }
+        }
+        RulesEnvelope.emit(
+            tool: "scripting",
+            action: "list",
+            data: ["enabled": snapshot.enabled, "rules": rules.map(ScriptingJSON.object)]
+        )
+    }
+
+    private static func getScripting(_ arguments: Arguments) async throws {
+        let snapshot = try await scriptingSnapshot(arguments)
+        guard let id = idArgument(arguments),
+              let rule = snapshot.rules.first(where: { $0.id == id })
+        else {
+            RulesEnvelope.fail(tool: "scripting", action: "get", code: "not_found", message: "no rule with that id")
+        }
+        RulesEnvelope.emit(tool: "scripting", action: "get", data: ScriptingJSON.object(rule))
+    }
+
+    private static func createScripting(_ arguments: Arguments) async throws {
+        var rule = ScriptRule()
+        if let input = arguments.value("input") {
+            try ScriptingJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        if let url = arguments.positional.first { rule.url = url }
+        try applyScriptingFlags(arguments, to: &rule)
+
+        guard !rule.url.trimmingCharacters(in: .whitespaces).isEmpty else {
+            RulesEnvelope.fail(
+                tool: "scripting", action: "create", code: "invalid_input",
+                message: "create needs a URL, e.g. `rules scripting create 'api.example.com/*' --request-file rewrite.js`"
+            )
+        }
+        guard rule.isActionable else {
+            RulesEnvelope.fail(
+                tool: "scripting", action: "create", code: "invalid_input",
+                message: "create needs --request-file, --response-file or --input carrying a script"
+            )
+        }
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.add, scriptRule: rule, tool: "scripting")?.scriptRule ?? rule
+        } else {
+            let url = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(url)
+            file.scriptRules.append(rule)
+            file.isScriptingEnabled = true
+            try file.write(to: url)
+        }
+        RulesEnvelope.emit(tool: "scripting", action: "create", data: ScriptingJSON.object(rule))
+    }
+
+    private static func updateScripting(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "scripting", action: "update", code: "invalid_input", message: "update needs a rule id")
+        }
+        let path = RuleCommand.resolveRulesFile(arguments)
+        let snapshot = try await scriptingSnapshot(arguments)
+        guard var rule = snapshot.rules.first(where: { $0.id == id }) else {
+            RulesEnvelope.fail(tool: "scripting", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+        }
+        if let input = arguments.value("input") {
+            try ScriptingJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        try applyScriptingFlags(arguments, to: &rule)
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.update, scriptRule: rule, tool: "scripting")?.scriptRule ?? rule
+        } else {
+            var file = try RuleCommand.loadRulesFile(path)
+            guard let index = file.scriptRules.firstIndex(where: { $0.id == id }) else {
+                RulesEnvelope.fail(tool: "scripting", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+            }
+            file.scriptRules[index] = rule
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "scripting", action: "update", data: ScriptingJSON.object(rule))
+    }
+
+    private static func deleteScripting(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "scripting", action: "delete", code: "invalid_input", message: "delete needs a rule id")
+        }
+        if RuleCommand.appOwned(for: arguments) {
+            _ = try await RuleCommand.deliver(
+                .remove, target: RuleCommand.Selector(id: id, name: nil, url: nil), tool: "scripting"
+            )
+        } else {
+            let path = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(path)
+            file.scriptRules.removeAll { $0.id == id }
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "scripting", action: "delete", data: ["id": id.uuidString])
+    }
+
+    /// With an id, flip one rule; without one, flip the tool's master switch.
+    private static func setScriptingEnabled(_ arguments: Arguments, enabled: Bool) async throws {
+        if let id = idArgument(arguments) {
+            if RuleCommand.appOwned(for: arguments) {
+                _ = try await RuleCommand.deliver(
+                    enabled ? .enable : .disable,
+                    target: RuleCommand.Selector(id: id, name: nil, url: nil),
+                    tool: "scripting"
+                )
+            } else {
+                let path = RuleCommand.resolveRulesFile(arguments)
+                var file = try RuleCommand.loadRulesFile(path)
+                guard let index = file.scriptRules.firstIndex(where: { $0.id == id }) else {
+                    RulesEnvelope.fail(tool: "scripting", action: enabled ? "enable" : "disable", code: "not_found", message: "no rule with id \(id.uuidString)")
+                }
+                file.scriptRules[index].isEnabled = enabled
+                try file.write(to: path)
+            }
+            RulesEnvelope.emit(tool: "scripting", action: enabled ? "enable" : "disable", data: ["id": id.uuidString, "enabled": enabled])
+            return
+        }
+        try await setToolSwitch(fileTool: "scripting", enabled: enabled, arguments: arguments)
+        RulesEnvelope.emit(tool: "scripting", action: enabled ? "enable" : "disable", data: ["enabled": enabled])
+    }
+
+    /// Apply the flags shared by `create` and `update`.
+    ///
+    /// Both script bodies travel as file paths, because a multi-line JavaScript snippet is
+    /// not something a shell flag should carry; `--input` remains the escape hatch for a
+    /// complete JSON rule, and `--request-script` / `--response-script` accept a short
+    /// inline body for a one-liner.
+    private static func applyScriptingFlags(_ arguments: Arguments, to rule: inout ScriptRule) throws {
+        if let name = arguments.value("name") { rule.name = name }
+        if let method = arguments.value("method") { rule.method = MethodMatch(method) }
+        if let match = arguments.value("match") {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let enabled = try boolValue(arguments, "enabled") { rule.isEnabled = enabled }
+        if let include = try boolValue(arguments, "include-subpaths") { rule.includePath = include }
+        if let path = arguments.value("request-file") {
+            rule.requestScript = try scriptText(at: path)
+        }
+        if let path = arguments.value("response-file") {
+            rule.responseScript = try scriptText(at: path)
+        }
+        if let inline = arguments.value("request-script") { rule.requestScript = inline }
+        if let inline = arguments.value("response-script") { rule.responseScript = inline }
+    }
+
+    /// Read one script body; `-` reads standard input, so a heredoc works.
+    private static func scriptText(at path: String) throws -> String {
+        if path == "-" {
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            return String(decoding: data, as: UTF8.self)
+        }
+        let expanded = (path as NSString).expandingTildeInPath
+        guard let text = try? String(contentsOfFile: expanded, encoding: .utf8) else {
+            throw CLIError("no readable JavaScript at \(expanded)")
+        }
+        return text
+    }
+
     // MARK: - SSL Proxying
 
     private static func sslProxying(action: String, arguments: Arguments) async throws {        switch action {
@@ -1397,6 +1593,7 @@ enum RulesCommand {
             case "map-remote": file.isMapRemoteEnabled = enabled
             case "reverse-proxy": file.isInletEnabled = enabled
             case "dns-spoofing": file.isDnsSpoofingEnabled = enabled
+            case "scripting": file.isScriptingEnabled = enabled
             case "throttling": file.isThrottlingEnabled = enabled
             default: file.isSSLProxyingEnabled = enabled
             }

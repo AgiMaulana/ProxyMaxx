@@ -51,6 +51,15 @@ final class OriginServer {
         return hosts
     }
 
+    private var headerSnapshots: [[String: String]] = []
+
+    /// Every request's headers as a name→value map, in arrival order. Used by the
+    /// scripting tests, which assert what the origin actually saw after a rewrite.
+    var receivedHeaders: [[String: String]] {
+        headersLock.lock(); defer { headersLock.unlock() }
+        return headerSnapshots
+    }
+
     /// Bind on an ephemeral loopback port and return it.
     func start() throws -> Int {
         let body = self.body
@@ -62,10 +71,13 @@ final class OriginServer {
             self.received.append(line)
             self.receivedLock.unlock()
         }
-        let onHost: (String?) -> Void = { [weak self] host in
-            guard let self, let host else { return }
+        let onHeaders: ([String: String]) -> Void = { [weak self] headers in
+            guard let self else { return }
             self.headersLock.lock()
-            self.hosts.append(host)
+            self.headerSnapshots.append(headers)
+            if let host = headers.first(where: { $0.key.caseInsensitiveCompare("Host") == .orderedSame })?.value {
+                self.hosts.append(host)
+            }
             self.headersLock.unlock()
         }
         let bootstrap = ServerBootstrap(group: group)
@@ -78,7 +90,17 @@ final class OriginServer {
                 return future
                     .flatMap { channel.pipeline.addHandler(HTTPResponseEncoder()) }
                     .flatMap { channel.pipeline.addHandler(ByteToMessageHandler(HTTPRequestDecoder())) }
-                    .flatMap { channel.pipeline.addHandler(OriginHandler(body: body, contentType: contentType, onRequest: onRequest, onHost: onHost), name: "origin-handler") }
+                    .flatMap {
+                        channel.pipeline.addHandler(
+                            OriginHandler(
+                                body: body,
+                                contentType: contentType,
+                                onRequest: onRequest,
+                                onHeaders: onHeaders
+                            ),
+                            name: "origin-handler"
+                        )
+                    }
             }
         let channel = try bootstrap.bind(host: "127.0.0.1", port: 0).wait()
         self.channel = channel
@@ -99,15 +121,20 @@ private final class OriginHandler: ChannelInboundHandler {
     private let body: String
     private let contentType: String
     private let onRequest: (String) -> Void
-    private let onHost: (String?) -> Void
+    private let onHeaders: ([String: String]) -> Void
     private var requestMethod: String?
     private var requestURI: String?
 
-    init(body: String, contentType: String, onRequest: @escaping (String) -> Void, onHost: @escaping (String?) -> Void) {
+    init(
+        body: String,
+        contentType: String,
+        onRequest: @escaping (String) -> Void,
+        onHeaders: @escaping ([String: String]) -> Void
+    ) {
         self.body = body
         self.contentType = contentType
         self.onRequest = onRequest
-        self.onHost = onHost
+        self.onHeaders = onHeaders
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -115,7 +142,7 @@ private final class OriginHandler: ChannelInboundHandler {
         case .head(let head):
             requestMethod = head.method.rawValue
             requestURI = head.uri
-            onHost(head.headers.first(name: "Host"))
+            onHeaders(Dictionary(head.headers.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first }))
             return
         case .end:
             if let method = requestMethod, let uri = requestURI {

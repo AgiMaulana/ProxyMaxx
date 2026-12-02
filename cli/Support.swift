@@ -235,6 +235,15 @@ enum Help {
                            --to ADDR (or --target), --match contains|wildcard|regex|exact,
                            --name, --enabled. A positional host names the pattern.
                            The captured flow keeps the original URL and names the rule.
+      proxymaxx-cli rules scripting list | get <id> | create <url> | update <id>
+                                    | delete <id> | enable [<id>] | disable [<id>]
+      proxymaxx-cli scripting on | off
+                           Run JavaScript over matched requests and responses. Fields:
+                           --request-file PATH|- and --response-file PATH|- (or the inline
+                           --request-script / --response-script), plus the shared --name
+                           --method --match --include-subpaths --enabled. A request script
+                           mutates `request` or assigns `response` to answer without a
+                           dial; a response script mutates `response`.
       proxymaxx-cli rules ssl-proxying list | create --list include|exclude --pattern P
                                     | delete --list include|exclude --pattern P
                                     | enable | disable
@@ -692,6 +701,42 @@ enum ThrottlingJSON {
             guard latency >= 0 else { throw CLIError("latency_ms must be zero or more") }
             rule.profile.latencyMilliseconds = latency
         }
+    }
+}
+
+/// The flat JSON object `rules scripting` reads and writes. Field names follow the tool's
+/// own vocabulary (`url`, `match`, `include_subpaths`, `method`) so an agent sees one shape
+/// across every rule type, plus the two script bodies as strings.
+enum ScriptingJSON {
+    static func object(_ rule: ScriptRule) -> [String: Any] {
+        [
+            "id": rule.id.uuidString,
+            "name": rule.name,
+            "enabled": rule.isEnabled,
+            "method": rule.method.displayName,
+            "url": rule.url,
+            "match": rule.matchStyle.rawValue,
+            "include_subpaths": rule.includePath,
+            "request_script": rule.requestScript,
+            "response_script": rule.responseScript,
+        ]
+    }
+
+    /// Apply the changed fields of a JSON object onto a rule. Unknown keys are ignored.
+    static func apply(_ object: [String: Any], to rule: inout ScriptRule) throws {
+        if let name = object["name"] as? String { rule.name = name }
+        if let enabled = object["enabled"] as? Bool { rule.isEnabled = enabled }
+        if let method = object["method"] as? String { rule.method = MethodMatch(method) }
+        if let url = object["url"] as? String { rule.url = url }
+        if let match = object["match"] as? String {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be one of contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
+        if let script = object["request_script"] as? String { rule.requestScript = script }
+        if let script = object["response_script"] as? String { rule.responseScript = script }
     }
 }
 

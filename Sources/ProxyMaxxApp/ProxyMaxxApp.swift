@@ -84,6 +84,8 @@ struct ProxyMaxxApp: App {
 
                 Button("menu.networkThrottling") { model.showThrottlingWindow = true }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("menu.scripting") { model.showScriptingWindow = true }
+                    .keyboardShortcut("j", modifiers: [.command, .shift])
 
                 Button("menu.diff") { model.showDiffWindow = true }
                     .keyboardShortcut("d", modifiers: [.command, .shift])

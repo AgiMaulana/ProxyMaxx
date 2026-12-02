@@ -193,6 +193,76 @@ public final class ProxyEngine: @unchecked Sendable {
         ThrottlingResponder.resolve(request: request, rules: throttlingRules)
     }
 
+    private let scriptLock = NSLock()
+    private var _scriptRules: [ScriptRule] = []
+    private let scriptRuntime = ScriptRuntime()
+
+    /// The scripting rules to apply, in evaluation order. An empty list disables the tool.
+    /// Safe to mutate from any thread.
+    public var scriptRules: [ScriptRule] {
+        get { scriptLock.lock(); defer { scriptLock.unlock() }; return _scriptRules }
+        set {
+            scriptLock.lock()
+            _scriptRules = newValue
+            scriptLock.unlock()
+        }
+    }
+
+    /// One scripting rule that matched, with the request it left behind and the answer
+    /// it produced, if any.
+    struct ScriptDecision: Sendable {
+        let rule: ScriptRule
+        let request: HTTPRequest
+        let answer: HTTPResponse?
+    }
+
+    /// Run the matched request script, if any, over `request`.
+    ///
+    /// Called before `resolution(for:)` so a script can rewrite the URL a Map Local or
+    /// Map Remote rule then matches, and so a script's own answer wins when it assigns
+    /// `response`. A script that throws is reported and the request is forwarded
+    /// unchanged, because a debugging tool must not take the page down with it.
+    func scriptRequest(_ request: HTTPRequest) -> ScriptDecision? {
+        guard let rule = ScriptRuleMatcher.firstMatch(in: scriptRules, request: request) else { return nil }
+        guard rule.hasRequestScript else {
+            return ScriptDecision(rule: rule, request: request, answer: nil)
+        }
+        switch scriptRuntime.runRequest(rule.requestScript, request: request, log: diagnosticLogger) {
+        case .success(.forward(let edited)):
+            return ScriptDecision(rule: rule, request: edited, answer: nil)
+        case .success(.respond(let response)):
+            emit(.diagnostic("script \"\(rule.displayName)\" answered \(request.urlString)"))
+            return ScriptDecision(rule: rule, request: request, answer: response)
+        case .failure(let error):
+            emit(.diagnostic("script \"\(rule.displayName)\" request failed: \(error.message)"))
+            return ScriptDecision(rule: rule, request: request, answer: nil)
+        }
+    }
+
+    /// Run `rule`'s response script over the response that came back.
+    ///
+    /// A throw is reported and the original response is returned, so the client still
+    /// sees what the origin sent.
+    func scriptResponse(rule: ScriptRule, request: HTTPRequest, response: HTTPResponse) -> HTTPResponse {
+        guard rule.hasResponseScript else { return response }
+        switch scriptRuntime.runResponse(
+            rule.responseScript,
+            request: request,
+            response: response,
+            log: diagnosticLogger
+        ) {
+        case .success(let edited):
+            return edited
+        case .failure(let error):
+            emit(.diagnostic("script \"\(rule.displayName)\" response failed: \(error.message)"))
+            return response
+        }
+    }
+
+    private var diagnosticLogger: (String) -> Void {
+        { [weak self] line in self?.emit(.diagnostic(line)) }
+    }
+
     /// One rule's answer for a request that must not be forwarded as-is.
     ///
     /// `MapLocalOutcome` stays as it is — it is public and well tested — so this wraps it
@@ -1189,6 +1259,10 @@ public final class ProxyEngine: @unchecked Sendable {
                 guard let self else { return nil }
                 return self.throttleResolution(for: request)
             },
+            scriptRequest: { [weak self] request in self?.scriptRequest(request) },
+            scriptResponse: { [weak self] rule, request, response in
+                self?.scriptResponse(rule: rule, request: request, response: response) ?? response
+            },
             dialUpstream: Self.remapDialer(engine: self),
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
             onEmit: { [weak self] flow in self?.emitFlow(flow) }
@@ -1655,6 +1729,10 @@ public final class ProxyEngine: @unchecked Sendable {
             throttle: { [weak self] request in
                 guard let self else { return nil }
                 return self.throttleResolution(for: request)
+            },
+            scriptRequest: { [weak self] request in self?.scriptRequest(request) },
+            scriptResponse: { [weak self] rule, request, response in
+                self?.scriptResponse(rule: rule, request: request, response: response) ?? response
             },
             dialUpstream: Self.remapDialer(engine: self),
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },

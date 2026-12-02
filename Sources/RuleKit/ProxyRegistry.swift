@@ -144,6 +144,8 @@ public enum CommandIPC {
         public let inletRule: InletRule?
         /// `add`/`update` for the Network Throttling list: the rule to insert or replace.
         public let throttlingRule: ThrottlingRule?
+        /// `add`/`update` for the Scripting rules: the rule to insert or replace.
+        public let scriptRule: ScriptRule?
         /// Selector for `remove`, `enable`, `disable`; first present field wins.
         public let targetID: String?
         public let targetName: String?
@@ -173,6 +175,7 @@ public enum CommandIPC {
             dnsRule: DnsRule? = nil,
             inletRule: InletRule? = nil,
             throttlingRule: ThrottlingRule? = nil,
+            scriptRule: ScriptRule? = nil,
             targetID: String? = nil,
             targetName: String? = nil,
             targetURL: String? = nil,
@@ -194,6 +197,7 @@ public enum CommandIPC {
             self.dnsRule = dnsRule
             self.inletRule = inletRule
             self.throttlingRule = throttlingRule
+            self.scriptRule = scriptRule
             self.targetID = targetID
             self.targetName = targetName
             self.targetURL = targetURL
@@ -237,6 +241,10 @@ public enum CommandIPC {
         public let throttlingRules: [ThrottlingRule]?
         /// Whether the Network Throttling master switch is on.
         public let isThrottlingEnabled: Bool?
+        /// The Scripting rule an `add` or `update` inserted or replaced.
+        public let scriptRule: ScriptRule?
+        /// The Scripting rules a `list` request answered with, in list order.
+        public let scriptRules: [ScriptRule]?
         public let applied: Int?
         public let bundles: [MapLocalBundle]?
         public let bundle: MapLocalBundle?
@@ -259,6 +267,8 @@ public enum CommandIPC {
             throttlingRule: ThrottlingRule? = nil,
             throttlingRules: [ThrottlingRule]? = nil,
             isThrottlingEnabled: Bool? = nil,
+            scriptRule: ScriptRule? = nil,
+            scriptRules: [ScriptRule]? = nil,
             applied: Int? = nil,
             bundles: [MapLocalBundle]? = nil,
             bundle: MapLocalBundle? = nil,
@@ -280,6 +290,8 @@ public enum CommandIPC {
             self.throttlingRule = throttlingRule
             self.throttlingRules = throttlingRules
             self.isThrottlingEnabled = isThrottlingEnabled
+            self.scriptRule = scriptRule
+            self.scriptRules = scriptRules
             self.applied = applied
             self.bundles = bundles
             self.bundle = bundle

@@ -78,6 +78,7 @@ public enum HARExporter {
         if flow.isMappedLocally { comment.append("served by Map Local: \(flow.localMapSource ?? "unknown source")") }
         if flow.isBlocked { comment.append("blocked by ProxyMaxx rule: \(flow.blockedBy ?? "unknown rule")") }
         if flow.isRemapped { comment.append("remapped by ProxyMaxx rule: \(flow.remappedBy ?? "unknown rule") to \(flow.remappedTo ?? "unknown origin")") }
+        if let rule = flow.scriptedBy { comment.append("scripted by ProxyMaxx rule: \(rule)") }
         if let connection = flow.connectionID { comment.append("http2 connection #\(connection)") }
 
         return HAREntry(

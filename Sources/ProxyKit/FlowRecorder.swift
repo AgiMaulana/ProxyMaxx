@@ -345,6 +345,43 @@ final class FlowRecorder: @unchecked Sendable {
         }
     }
 
+    /// Replace the captured response with the one a response script produced, so the
+    /// inspector shows what the client received rather than the origin's original bytes.
+    func replaceResponse(_ response: HTTPResponse) {
+        mutate { flow in
+            var resp = response
+            if resp.body.count > configuration.maxCapturedResponseBodyBytes {
+                resp.body = resp.body.prefix(configuration.maxCapturedResponseBodyBytes)
+                flow.responseBodyTruncated = true
+            }
+            flow.response = resp
+        }
+    }
+
+    /// Record that a Scripting rule ran on this exchange.
+    ///
+    /// The rule is named on the flow whichever phase ran, so the inspector can say why
+    /// the request or response is not what the origin produced.
+    func markScripted(_ ruleName: String) {
+        mutate { $0.scriptedBy = ruleName }
+    }
+
+    /// Record a response that a Scripting rule produced instead of the network.
+    func recordScripted(_ response: HTTPResponse, source: String) {
+        mutate { flow in
+            let completedAt = Date()
+            var resp = response
+            if resp.body.count > configuration.maxCapturedResponseBodyBytes {
+                resp.body = resp.body.prefix(configuration.maxCapturedResponseBodyBytes)
+                flow.responseBodyTruncated = true
+            }
+            flow.response = resp
+            flow.scriptedBy = source
+            flow.timing.responseStarted = completedAt
+            flow.timing.end = completedAt
+        }
+    }
+
     func fail(_ message: String) {
         mutate { flow in
             flow.error = message
