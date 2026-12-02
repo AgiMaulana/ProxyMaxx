@@ -117,10 +117,13 @@ enum Help {
 
     Usage:
       proxymaxx-cli serve   [--port N] [--socks-port N] [--rules PATH] [--flow-mode summary|full]
-                           [--out PATH] [--detach]
+                           [--upstream-socks HOST[:PORT]] [--out PATH] [--detach]
                            Run the MITM proxy headless. Flow lines stream as NDJSON on
                            stdout; status notices go to stderr. Watches the rule file and
                            reloads Map Local rules into the live engine when it changes.
+                           --upstream-socks tunnels every origin dial through another
+                           SOCKS5 proxy (default port 1080), so DNS and egress both leave
+                           from the hop; TLS still runs end to end.
                            Refuses to start when a proxy (GUI app or serve) is running.
                            --detach starts the engine in the background and returns, so an
                            agent gets fire-and-forget; read the session afterwards with

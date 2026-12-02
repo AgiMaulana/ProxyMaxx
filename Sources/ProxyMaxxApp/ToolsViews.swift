@@ -428,6 +428,7 @@ struct SettingsView: View {
             proxyState
             listenAddressRow
             portFields
+            upstreamSOCKSRow
             http2DecodingRow
             // Ports are applied by the engine when it starts, so the hint appears only
             // while that is true of the current state.
@@ -457,6 +458,53 @@ struct SettingsView: View {
                 )
             }
         }
+    }
+
+    /// An upstream SOCKS5 hop. Empty host means direct dials, which is the default;
+    /// the fields take effect when the engine starts, like the ports do.
+    private var upstreamSOCKSRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("settings.upstreamSOCKS")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("settings.upstreamSOCKSPlaceholder", text: $model.upstreamSOCKSHost)
+                        .textFieldStyle(.plain)
+                        .font(.system(.body, design: .monospaced))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(nsColor: .separatorColor)))
+                        .disabled(model.isRunning)
+                        .accessibilityLabel(Text("settings.upstreamSOCKS"))
+                        .help(Text("settings.upstreamSOCKSHelp"))
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("settings.upstreamSOCKSPort")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("", value: $model.upstreamSOCKSPort, format: .number.grouping(.never))
+                        .textFieldStyle(.plain)
+                        .font(.system(.body, design: .monospaced))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(nsColor: .separatorColor)))
+                        .disabled(model.isRunning)
+                        .frame(width: 90)
+                        .accessibilityLabel(Text("settings.upstreamSOCKSPort"))
+                        .help(Text("settings.upstreamSOCKSHelp"))
+                }
+            }
+            Text("settings.upstreamSOCKSHelp")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .background(.background, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary))
     }
 
     /// HTTP/2 stream decoding, off only when someone needs the opaque byte relay back.

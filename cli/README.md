@@ -84,6 +84,7 @@ to a specific file.
 
 ```sh
 proxymaxx-cli serve  [--port N] [--socks-port N] [--rules PATH] [--flow-mode summary|full]
+                     [--upstream-socks HOST[:PORT]]
                      [--http2 | --no-http2] [--client-h2 | --no-client-h2]
                      [--out PATH] [--detach]
 proxymaxx-cli stop   [--force]

@@ -339,11 +339,53 @@ both in full.
   </tr>
   </table>
 
+### Upstream SOCKS5
+
+Send every origin connection through another SOCKS5 proxy — a corporate egress, a test
+double, or a second ProxyMaxx — while this proxy still terminates TLS and captures flows.
+
+- Dial-only: the hop carries raw bytes, so TLS still runs end to end and the flow is
+  captured exactly as if the origin were local.
+- The hop resolves the destination name, so no DNS lookup of the target leaves this Mac.
+- Applies to every dial the engine makes: HTTP/1.1 forwarding, the HTTP/2 client leg,
+  h2c tunnels, the ALPN probe, and a Map Remote remap.
+- Set it in **Settings → Proxy → Upstream SOCKS5**, or headless with
+  `proxymaxx-cli serve --upstream-socks 10.0.0.5:1080`. A port in use is reported, and a
+  hop that refuses fails the request with a 502 rather than hanging it.
+
 ### Automation
 
 - A headless **CLI** that drives the same engine and rules, for scripts and AI agents. See
   [Command line](#command-line) and [cli/README.md](cli/README.md).
 - Verified end to end by integration tests that drive the proxy with real `curl`.
+
+## Roadmap
+
+Not yet implemented, ordered by how contained the change is.
+
+**Contained — no proxy-pipeline change:**
+
+1. **MCP server** — wraps the CLI surface that already exists over JSON-RPC; no engine
+   work, and every rule and flow command is already headless.
+
+**One choke point — a dial or a listener change:**
+
+2. **DNS Spoofing** — rules plus one dial override, and the TLS SNI that follows from it.
+
+**Cross-cutting — touches every transport surface:**
+
+3. **Network Throttling** — needs per-stream ordered pacing on HTTP/1.1 and on h2, where
+   frames for one stream cannot be delayed out of order.
+4. **Scripting (JavaScriptCore)** — a bridge on each surface: HTTP/1.1, the h2 relay, the
+   h2 client leg and WebSocket frames.
+5. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
+   held exchanges.
+
+The order follows blast radius. A `Contained` item needs no knowledge of the NIO
+pipeline. A `One choke point` item funnels through a single function but must be
+hardened across the three transports. A `Cross-cutting` item has to intervene at every
+relay path — `HTTPForwardHandler`, `HTTP2FrameRelay`, `HTTP2ProxyHandler`,
+`TunnelRelayHandler` — which is why the most requested of them come last.
 
 ## Quick start
 

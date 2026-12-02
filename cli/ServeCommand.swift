@@ -42,6 +42,17 @@ enum ServeCommand {
         if let socksPort, !(1...65535).contains(socksPort) {
             throw CLIError("--socks-port must be 1–65535")
         }
+        // Tunnel every upstream dial through another SOCKS5 proxy. The value takes
+        // `host:port`, or a bare host meaning 1080. DNS stays on the hop.
+        let upstreamSOCKS: UpstreamSOCKS5?
+        if let value = arguments.value("upstream-socks") {
+            guard let proxy = UpstreamSOCKS5(hostPort: value) else {
+                throw CLIError("--upstream-socks must be host:port, e.g. 127.0.0.1:1080")
+            }
+            upstreamSOCKS = proxy
+        } else {
+            upstreamSOCKS = nil
+        }
         let flowMode = arguments.value("flow-mode") ?? "summary"
         guard flowMode == "summary" || flowMode == "full" else {
             throw CLIError("--flow-mode must be summary or full")
@@ -83,6 +94,7 @@ enum ServeCommand {
                 host: "127.0.0.1",
                 port: port,
                 socksPort: socksPort,
+                upstreamSOCKS: upstreamSOCKS,
                 http2DecodingEnabled: http2Decoding,
                 http2ClientLegEnabled: http2ClientLeg
             ),
@@ -161,6 +173,9 @@ enum ServeCommand {
             )
         }
         note("listening on 127.0.0.1:\(boundPort) [\(flowMode) flow lines]" + (socksPort == nil ? "" : ", socks \(engine.boundSocksPort ?? socksPort!)"))
+        if let upstreamSOCKS {
+            note("upstream: every origin dial goes through SOCKS5 \(upstreamSOCKS.description)")
+        }
         note("rules: \(engine.mapLocalRules.count) map local, \(engine.mapRemoteRules.count) map remote, \(engine.inletRules.count) reverse proxy from \(rulesFile.path) (watching for changes)")
         note("session log: \(sessionLog.url.path) (read it with `proxymaxx-cli flows`)")
         note("set http_proxy/https_proxy (or a device) to 127.0.0.1:\(boundPort); SIGINT stops")
