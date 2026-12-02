@@ -79,6 +79,9 @@ struct ProxyMaxxApp: App {
                 Button("menu.reverseProxy") { model.showInletWindow = true }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
 
+                Button("menu.dnsSpoofing") { model.showDnsWindow = true }
+                    .keyboardShortcut("y", modifiers: [.command, .shift])
+
                 Button("menu.diff") { model.showDiffWindow = true }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
 

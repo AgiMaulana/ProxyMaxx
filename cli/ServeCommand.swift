@@ -231,6 +231,7 @@ enum ServeCommand {
         engine.blockListRules = file.isBlockListEnabled ? file.blockListRules : []
         engine.allowListRules = file.isAllowListEnabled ? file.allowListRules : []
         engine.inletRules = file.isInletEnabled ? file.inletRules : []
+        engine.dnsRules = file.isDnsSpoofingEnabled ? file.dnsRules : []
     }
 
     /// Publish the engine's state for the browser companion, mirroring

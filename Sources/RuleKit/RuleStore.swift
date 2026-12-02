@@ -33,6 +33,11 @@ public final class RuleStore: ObservableObject {
     @Published public var inletRules: [InletRule] = []
     @Published public var isInletEnabled: Bool = true
 
+    /// DNS Spoofing rules: match a host, dial another address. The captured flow and the
+    /// TLS SNI keep the host the client asked for.
+    @Published public var dnsRules: [DnsRule] = []
+    @Published public var isDnsSpoofingEnabled: Bool = true
+
     public let bundleStorageDirectory: URL
 
     /// Where the rules are saved on disk; `nil` keeps the store in memory only, which is
@@ -105,6 +110,8 @@ public final class RuleStore: ObservableObject {
         protobufRules = state.protobufRules
         isInletEnabled = state.isInletEnabled
         inletRules = state.inletRules
+        isDnsSpoofingEnabled = state.isDnsSpoofingEnabled
+        dnsRules = state.dnsRules
     }
 
     private func save() {
@@ -151,7 +158,9 @@ public final class RuleStore: ObservableObject {
             isProtobufEnabled: isProtobufEnabled,
             protobufRules: protobufRules,
             isInletEnabled: isInletEnabled,
-            inletRules: inletRules
+            inletRules: inletRules,
+            isDnsSpoofingEnabled: isDnsSpoofingEnabled,
+            dnsRules: dnsRules
         )
     }
 
@@ -369,6 +378,60 @@ public final class RuleStore: ObservableObject {
 
     public func clearInletRules() {
         inletRules.removeAll()
+    }
+
+    // MARK: - DNS Spoofing
+
+    /// The rules the proxy should apply right now, in evaluation order.
+    public var effectiveDnsRules: [DnsRule] {
+        isDnsSpoofingEnabled ? dnsRules : []
+    }
+
+    public func addDnsRule(_ rule: DnsRule) {
+        dnsRules.append(rule)
+    }
+
+    public func updateDnsRule(_ rule: DnsRule) {
+        guard let index = dnsRules.firstIndex(where: { $0.id == rule.id }) else { return }
+        dnsRules[index] = rule
+    }
+
+    public func removeDnsRules(ids: Set<UUID>) {
+        dnsRules.removeAll { ids.contains($0.id) }
+    }
+
+    public func clearDnsRules() {
+        dnsRules.removeAll()
+    }
+
+    public func setDnsRule(id: UUID, enabled: Bool) {
+        guard let index = dnsRules.firstIndex(where: { $0.id == id }) else { return }
+        dnsRules[index].isEnabled = enabled
+    }
+
+    public func duplicateDnsRule(id: UUID) {
+        guard let index = dnsRules.firstIndex(where: { $0.id == id }) else { return }
+        var copy = dnsRules[index]
+        copy.id = UUID()
+        copy.name = copy.name.isEmpty ? "" : "\(copy.name) copy"
+        dnsRules.insert(copy, at: index + 1)
+    }
+
+    /// Reorder the list, since rule order decides which rule wins.
+    public func moveDnsRules(from offsets: IndexSet, to destination: Int) {
+        let moved = offsets.sorted().map { dnsRules[$0] }
+        var remaining = dnsRules
+        for index in offsets.sorted(by: >) { remaining.remove(at: index) }
+        let insertAt = max(0, min(destination - offsets.filter { $0 < destination }.count, remaining.count))
+        remaining.insert(contentsOf: moved, at: insertAt)
+        dnsRules = remaining
+    }
+
+    public func moveDnsRule(id: UUID, by offset: Int) {
+        guard let index = dnsRules.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard dnsRules.indices.contains(target) else { return }
+        dnsRules.swapAt(index, target)
     }
 
     // MARK: - Protobuf

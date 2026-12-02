@@ -400,6 +400,12 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         if !keepsOriginalHost { upstreamHeaders["Host"] = dialTarget.hostHeader }
         upstreamHead.headers = upstreamHeaders.nio
 
+        // A DNS Spoofing match changes only the address the dial reaches; the captured
+        // request, the `Host` header and TLS SNI keep naming the original host.
+        if let spoof = engine.dnsOverride(for: dialTarget.host), spoof.isActionable {
+            recorder.markDNSSpoofed(rule: spoof.displayName, target: spoof.targetHost)
+        }
+
         engine.connectUpstream(
             host: dialTarget.host,
             port: dialTarget.port,

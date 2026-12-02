@@ -47,6 +47,7 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 | Map Local | Yes | Pro | Yes | Yes | Addon |
 | Map Remote | Yes | Pro | Yes | Yes | Addon |
 | Reverse Proxy | Yes | Pro | Yes | Yes | Yes |
+| DNS Spoofing | Yes | Addon | Yes | Yes | Addon |
 | Breakpoints | Planned | Yes | Yes | Yes | Yes |
 | Mock responses | Yes (Local Override) | Pro | Yes | Yes | Addon |
 | Allow/Block list | Yes | Pro | Yes | Yes | Addon |
@@ -280,6 +281,24 @@ other flow.
 - Managed in the **Reverse Proxy** window (⇧⌘P) or headless with `proxymaxx-cli rules
   reverse-proxy` and `proxymaxx-cli reverse-proxy on|off`.
 
+### DNS Spoofing
+
+Send a host name's dial to another address without touching the client or the URL. A rule
+matches a host and names the address the proxy should reach instead — an IPv4/IPv6 literal
+or another name — so `api.example.com` can land on a local build or a test box.
+
+- **Only the dial changes.** The captured request, the `Host` header and TLS SNI keep the
+  name the client asked for, so a spoofed HTTPS request still verifies against the local
+  CA; the origin sees the host name it expects.
+- Matches like every other rule — Contains, Match Wildcard, Match Regex (full-match) or
+  Exact — against the host name only, evaluated top to bottom with the first match winning.
+- One choke point: the override lives inside the upstream dial, so HTTP/1.1, the h2 client
+  leg and every decoded h2 stream obey the same rules.
+- The captured flow keeps the original URL and names the rule and the address it dialled,
+  so the inspector says *why* a response came from somewhere unexpected.
+- Managed in the **DNS Spoofing** window (⇧⌘Y) or headless with `proxymaxx-cli rules
+  dns-spoofing` and `proxymaxx-cli dns-spoofing on|off`.
+
 ### Diff
 
 Compare two captured exchanges side by side — two flows from the session, two entries
@@ -368,24 +387,19 @@ Not yet implemented, ordered by how contained the change is.
 1. **MCP server** — wraps the CLI surface that already exists over JSON-RPC; no engine
    work, and every rule and flow command is already headless.
 
-**One choke point — a dial or a listener change:**
-
-2. **DNS Spoofing** — rules plus one dial override, and the TLS SNI that follows from it.
-
 **Cross-cutting — touches every transport surface:**
 
-3. **Network Throttling** — needs per-stream ordered pacing on HTTP/1.1 and on h2, where
+2. **Network Throttling** — needs per-stream ordered pacing on HTTP/1.1 and on h2, where
    frames for one stream cannot be delayed out of order.
-4. **Scripting (JavaScriptCore)** — a bridge on each surface: HTTP/1.1, the h2 relay, the
+3. **Scripting (JavaScriptCore)** — a bridge on each surface: HTTP/1.1, the h2 relay, the
    h2 client leg and WebSocket frames.
-5. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
+4. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
    held exchanges.
 
 The order follows blast radius. A `Contained` item needs no knowledge of the NIO
-pipeline. A `One choke point` item funnels through a single function but must be
-hardened across the three transports. A `Cross-cutting` item has to intervene at every
-relay path — `HTTPForwardHandler`, `HTTP2FrameRelay`, `HTTP2ProxyHandler`,
-`TunnelRelayHandler` — which is why the most requested of them come last.
+pipeline. A `Cross-cutting` item has to intervene at every relay path —
+`HTTPForwardHandler`, `HTTP2FrameRelay`, `HTTP2ProxyHandler`, `TunnelRelayHandler` —
+which is why the most requested of them come last.
 
 ## Quick start
 

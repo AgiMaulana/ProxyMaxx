@@ -303,6 +303,12 @@ struct FlowDetailView: View {
                 if let target = flow.remappedTo {
                     keyValueTable([("inspector.remappedTo", target)])
                 }
+                if let rule = flow.dnsSpoofedBy {
+                    keyValueTable([("inspector.dnsSpoofedBy", rule)])
+                }
+                if let target = flow.dnsSpoofedTo {
+                    keyValueTable([("inspector.dnsSpoofedTo", target)])
+                }
                 if let inlet = flow.inletSource {
                     keyValueTable([("inspector.viaInlet", inlet)])
                 }

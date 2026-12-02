@@ -129,6 +129,26 @@ public final class ProxyEngine: @unchecked Sendable {
         }
     }
 
+    private let dnsLock = NSLock()
+    private var _dnsRules: [DnsRule] = []
+
+    /// The DNS Spoofing rules to apply, in evaluation order. A match changes the address
+    /// the proxy dials, nothing else: the captured flow, the `Host` header and TLS SNI all
+    /// keep the name the client asked for. Safe to mutate from any thread.
+    public var dnsRules: [DnsRule] {
+        get { dnsLock.lock(); defer { dnsLock.unlock() }; return _dnsRules }
+        set {
+            dnsLock.lock()
+            _dnsRules = newValue
+            dnsLock.unlock()
+        }
+    }
+
+    /// The first DNS Spoofing rule that applies to a dial to `host`, if any.
+    func dnsOverride(for host: String) -> DnsRule? {
+        DnsMatcher.override(for: host, rules: dnsRules)
+    }
+
     private let inletLock = NSLock()
     private var _inletRules: [InletRule] = []
 
@@ -538,6 +558,10 @@ public final class ProxyEngine: @unchecked Sendable {
     /// `offerHTTP2` is honored only when `useTLS` is set; it offers `h2, http/1.1` so the
     /// origin's negotiated choice can be read back and mirrored onto the client leg.
     ///
+    /// A DNS Spoofing rule changes only the address this dial reaches. `serverHostname`
+    /// — and with it TLS SNI and certificate verification — keeps naming the host the
+    /// client asked for, which is why a spoofed HTTPS request to a local build verifies.
+    ///
     /// With `configuration.upstreamSOCKS` set, the TCP connection goes to the hop instead
     /// of the origin, the SOCKS5 handshake runs first, and only then are TLS and the
     /// caller's handlers installed — a TLS handler put in earlier would emit its
@@ -550,6 +574,10 @@ public final class ProxyEngine: @unchecked Sendable {
         offerHTTP2: Bool = false,
         initializer: @escaping (Channel) -> EventLoopFuture<Void>
     ) -> EventLoopFuture<Channel> {
+        // A DNS Spoofing match changes the address this dial reaches, in both transports:
+        // the direct connect and the SOCKS5 handshake's requested target. `serverHostname`
+        // still names the host the client asked for, so TLS SNI and verification do not move.
+        let dialHost = dnsOverride(for: host)?.targetHost ?? host
         let install: (Channel) -> EventLoopFuture<Void> = { channel in
             self.installUpstream(
                 channel,
@@ -566,12 +594,12 @@ public final class ProxyEngine: @unchecked Sendable {
         guard let proxy = configuration.upstreamSOCKS else {
             return bootstrap
                 .channelInitializer(install)
-                .connect(host: host, port: port)
+                .connect(host: dialHost, port: port)
         }
 
         let promise = group.next().makePromise(of: Channel.self)
         let handshake = SOCKS5ClientHandler(
-            targetHost: host,
+            targetHost: dialHost,
             targetPort: port,
             timeoutSeconds: configuration.connectTimeoutSeconds
         ) { channel in

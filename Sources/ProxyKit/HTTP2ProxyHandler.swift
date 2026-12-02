@@ -330,6 +330,12 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         upstreamHead.headers = upstreamHeaders.nio
         let body = stream.body
 
+        // A DNS Spoofing match changes only the dial address; SNI and the captured
+        // request keep naming the host the client asked for.
+        if let spoof = engine.dnsOverride(for: resolved.host), spoof.isActionable {
+            recorder.markDNSSpoofed(rule: spoof.displayName, target: spoof.targetHost)
+        }
+
         engine.connectUpstream(
             host: resolved.host,
             port: resolved.port,

@@ -23,6 +23,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
     /// Reverse Proxy entries (local listener → fixed upstream) and the master switch.
     public var isInletEnabled: Bool
     public var inletRules: [InletRule]
+    /// DNS Spoofing rules (match a host, dial another address) and the master switch.
+    public var isDnsSpoofingEnabled: Bool
+    public var dnsRules: [DnsRule]
 
     public init(
         isSSLProxyingEnabled: Bool = true,
@@ -39,7 +42,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
         isProtobufEnabled: Bool = false,
         protobufRules: [ProtobufRule] = [],
         isInletEnabled: Bool = true,
-        inletRules: [InletRule] = []
+        inletRules: [InletRule] = [],
+        isDnsSpoofingEnabled: Bool = true,
+        dnsRules: [DnsRule] = []
     ) {
         self.isSSLProxyingEnabled = isSSLProxyingEnabled
         self.sslProxyingPolicy = sslProxyingPolicy
@@ -56,6 +61,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         self.protobufRules = protobufRules
         self.isInletEnabled = isInletEnabled
         self.inletRules = inletRules
+        self.isDnsSpoofingEnabled = isDnsSpoofingEnabled
+        self.dnsRules = dnsRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -74,6 +81,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         case protobufRules
         case isInletEnabled
         case inletRules
+        case isDnsSpoofingEnabled
+        case dnsRules
     }
 
     /// Existing ordinary rules survive upgrades; imported ownership is optional.
@@ -98,6 +107,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         protobufRules = try container.decodeIfPresent([ProtobufRule].self, forKey: .protobufRules) ?? []
         isInletEnabled = try container.decodeIfPresent(Bool.self, forKey: .isInletEnabled) ?? true
         inletRules = try container.decodeIfPresent([InletRule].self, forKey: .inletRules) ?? []
+        isDnsSpoofingEnabled = try container.decodeIfPresent(Bool.self, forKey: .isDnsSpoofingEnabled) ?? true
+        dnsRules = try container.decodeIfPresent([DnsRule].self, forKey: .dnsRules) ?? []
     }
 
     /// Read a rule file, falling back to defaults when it is missing or corrupt.

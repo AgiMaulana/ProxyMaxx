@@ -227,6 +227,14 @@ enum Help {
                            --preserve-host BOOL, --name, --enabled. A positional upstream
                            accepts host:port or scheme://host[:port]. The exchange is
                            captured like proxied traffic, so Map Local and the rest apply.
+      proxymaxx-cli rules dns-spoofing list | get <id> | create <host> | update <id>
+                                    | delete <id> | enable [<id>] | disable [<id>]
+      proxymaxx-cli dns-spoofing on | off
+                           Send a matched host name's dial to another address without
+                           changing the client's URL, Host header or TLS SNI. Fields:
+                           --to ADDR (or --target), --match contains|wildcard|regex|exact,
+                           --name, --enabled. A positional host names the pattern.
+                           The captured flow keeps the original URL and names the rule.
       proxymaxx-cli rules ssl-proxying list | create --list include|exclude --pattern P
                                     | delete --list include|exclude --pattern P
                                     | enable | disable
@@ -589,6 +597,40 @@ enum InletJSON {
             upstreamPort: port ?? InletRule.defaultPort(forScheme: resolvedScheme),
             upstreamScheme: resolvedScheme
         )
+    }
+}
+
+/// Convert a `DnsRule` into the flat JSON object the `rules dns-spoofing` commands
+/// read and write.
+///
+/// Field names follow `MapLocalJSON` where the concepts line up (`enabled`, `match`), so
+/// an agent that learnt one tool already knows the shape of this one. `host` is the
+/// pattern; `target` is the address the dial reaches instead.
+enum DnsJSON {
+    static func object(_ rule: DnsRule) -> [String: Any] {
+        [
+            "id": rule.id.uuidString,
+            "name": rule.name,
+            "enabled": rule.isEnabled,
+            "host": rule.host,
+            "match": rule.matchStyle.rawValue,
+            "target": rule.targetHost,
+        ]
+    }
+
+    static func apply(_ object: [String: Any], to rule: inout DnsRule) throws {
+        if let name = object["name"] as? String { rule.name = name }
+        if let enabled = object["enabled"] as? Bool { rule.isEnabled = enabled }
+        if let host = object["host"] as? String { rule.host = host }
+        if let match = object["match"] as? String {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be one of contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let target = object["target"] as? String {
+            rule.targetHost = target.trimmingCharacters(in: .whitespaces)
+        }
     }
 }
 

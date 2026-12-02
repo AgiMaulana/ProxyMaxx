@@ -434,6 +434,8 @@ final class AppModel: ObservableObject {
     @Published var showMapRemoteWindow = false
     /// The Reverse Proxy window: local listeners forwarding to fixed upstreams.
     @Published var showInletWindow = false
+    /// The DNS Spoofing window. Held here so both the menu and the toolbar can open it.
+    @Published var showDnsWindow = false
     /// The Diff window, with the flow the table handed over as its left side.
     @Published var showDiffWindow = false
     @Published var diffSeed: Flow?
@@ -791,6 +793,7 @@ final class AppModel: ObservableObject {
         engine?.allowListRules = ruleStore.effectiveAllowListRules
         engine?.mapRemoteRules = ruleStore.effectiveMapRemoteRules
         engine?.inletRules = ruleStore.effectiveInletRules
+        engine?.dnsRules = ruleStore.effectiveDnsRules
     }
 
     func mapFlowToMapLocal(_ flow: Flow) {
@@ -1840,6 +1843,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The indices of the DNS Spoofing rules a selector names, mirroring `matchingInletIndices`.
+    private func matchingDnsIndices(_ message: CommandIPC.Message) -> [Int] {
+        ruleStore.dnsRules.indices.filter { index in
+            let rule = ruleStore.dnsRules[index]
+            if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
+            if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            if let url = message.targetURL, rule.host.caseInsensitiveCompare(url) == .orderedSame { return true }
+            return false
+        }
+    }
+
     private func consumeCommandRequests() {
         for (url, message) in CommandIPC.pendingMessages() {
             let result = applyCommandMessage(message)
@@ -1874,6 +1888,11 @@ final class AppModel: ObservableObject {
                 ruleStore.addInletRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, inletRule: rule)
             }
+            // A rule carried in `dnsRule` belongs to the DNS Spoofing list.
+            if let rule = message.dnsRule, message.tool == "dns-spoofing" {
+                ruleStore.addDnsRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, dnsRule: rule)
+            }
             // A rule carried in `mapRemoteRule` belongs to the Map Remote list.
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 ruleStore.addMapRemoteRule(rule)
@@ -1898,6 +1917,13 @@ final class AppModel: ObservableObject {
                 }
                 ruleStore.updateInletRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, inletRule: rule)
+            }
+            if let rule = message.dnsRule, message.tool == "dns-spoofing" {
+                guard ruleStore.dnsRules.contains(where: { $0.id == rule.id }) else {
+                    return fail("no rule with id \(rule.id.uuidString)")
+                }
+                ruleStore.updateDnsRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, dnsRule: rule)
             }
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 guard ruleStore.mapRemoteRules.contains(where: { $0.id == rule.id }) else {
@@ -1926,6 +1952,12 @@ final class AppModel: ObservableObject {
                 ruleStore.removeInletRules(ids: ids)
                 return CommandIPC.Result(id: message.id, ok: true)
             }
+            if message.tool == "dns-spoofing" {
+                let ids = Set(matchingDnsIndices(message).map { ruleStore.dnsRules[$0].id })
+                guard !ids.isEmpty else { return fail("no rule matches the selector") }
+                ruleStore.removeDnsRules(ids: ids)
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
             if message.tool == "map-remote" {
                 let ids = Set(matchingMapRemoteIndices(message).map { ruleStore.mapRemoteRules[$0].id })
                 guard !ids.isEmpty else { return fail("no rule matches the selector") }
@@ -1951,6 +1983,16 @@ final class AppModel: ObservableObject {
                     var rule = ruleStore.inletRules[index]
                     rule.isEnabled = enabled
                     ruleStore.updateInletRule(rule)
+                }
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
+            if message.tool == "dns-spoofing" {
+                let indices = matchingDnsIndices(message)
+                guard !indices.isEmpty else { return fail("no rule matches the selector") }
+                for index in indices {
+                    var rule = ruleStore.dnsRules[index]
+                    rule.isEnabled = enabled
+                    ruleStore.updateDnsRule(rule)
                 }
                 return CommandIPC.Result(id: message.id, ok: true)
             }
@@ -2008,6 +2050,8 @@ final class AppModel: ObservableObject {
                 ruleStore.isMapRemoteEnabled = enabled
             case "reverse-proxy":
                 ruleStore.isInletEnabled = enabled
+            case "dns-spoofing":
+                ruleStore.isDnsSpoofingEnabled = enabled
             default:
                 return fail("this build has no tool named '\(tool)'")
             }
@@ -2074,6 +2118,9 @@ final class AppModel: ObservableObject {
             // The CLI's `block-list`/`allow-list`/`map-remote list` asks for its own rules
             // through this operation, naming the tool in `tool`; everything else wants
             // Map Local.
+            if message.tool == "dns-spoofing" {
+                return CommandIPC.Result(id: message.id, ok: true, dnsRules: ruleStore.dnsRules)
+            }
             if message.tool == "map-remote" {
                 return CommandIPC.Result(id: message.id, ok: true, mapRemoteRules: ruleStore.mapRemoteRules)
             }
