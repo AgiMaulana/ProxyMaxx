@@ -113,80 +113,103 @@ final class SOCKS5ClientHandler: ChannelInboundHandler, RemovableChannelHandler 
         context.leavePipeline(removalToken: removalToken)
     }
 
+    /// What one parse attempt settled.
+    private enum Step {
+        /// Not enough bytes yet; the reader was rewound and the next read completes it.
+        case incomplete
+        /// The step finished and the handler state moved on.
+        case progressed
+        /// The reply is whole: hand the channel over, keeping whatever followed it.
+        case established
+        /// The hop answered something this client cannot use.
+        case rejected
+    }
+
     /// Parses as far as the reply has arrived. A partial reply stays buffered rather than
     /// being misread, the same discipline the listener applies to its own side.
     private func advance(context: ChannelHandlerContext) {
         guard var buffer = pending else { return }
-        // Every byte a completed step consumed is gone; a step that cannot complete rewinds
-        // and leaves the buffer for the next read.
         let start = buffer.readerIndex
-        defer { pending = buffer }
-
+        let step: Step
         switch state {
         case .greeting:
-            guard let version = buffer.readInteger(as: UInt8.self),
-                  let method = buffer.readInteger(as: UInt8.self)
-            else {
-                buffer.moveReaderIndex(to: start)
-                return
-            }
-            guard version == Self.version, method == Self.methodNoAuthentication else {
-                pending = buffer
-                fail(context: context)
-                return
-            }
-            // A SOCKS address carries a one-byte length, so a longer name cannot be
-            // expressed; fail rather than truncate to the wrong host.
-            let hostBytes = Array(targetHost.utf8)
-            guard hostBytes.count <= 255 else {
-                pending = buffer
-                fail(context: context)
-                return
-            }
-            state = .request
-            send(context: context, bytes: requestBytes(hostBytes))
-
+            step = readGreeting(context: context, from: &buffer)
         case .request:
-            guard buffer.readableBytes >= 4,
-                  let version = buffer.readInteger(as: UInt8.self),
-                  let reply = buffer.readInteger(as: UInt8.self),
-                  buffer.readInteger(as: UInt8.self) != nil,  // reserved
-                  let addressType = buffer.readInteger(as: UInt8.self)
-            else {
-                buffer.moveReaderIndex(to: start)
-                return
-            }
-            guard version == Self.version, reply == 0x00 else {
-                pending = buffer
-                fail(context: context)
-                return
-            }
-            // Consume the bound address, whose length depends on the type it names.
-            let addressLength: Int
-            switch addressType {
-            case 0x01: addressLength = 4
-            case 0x04: addressLength = 16
-            case Self.addressDomain:
-                guard let length = buffer.readInteger(as: UInt8.self) else {
-                    buffer.moveReaderIndex(to: start)
-                    return
-                }
-                addressLength = Int(length)
-            default:
-                pending = buffer
-                fail(context: context)
-                return
-            }
-            guard buffer.readableBytes >= addressLength + 2 else {
-                buffer.moveReaderIndex(to: start)
-                return
-            }
-            buffer.moveReaderIndex(forwardBy: addressLength + 2)
+            step = readReply(context: context, from: &buffer)
+        case .established:
+            return
+        }
+        // The buffer is stored before the hand-over, so `establish` sees a remainder that
+        // excludes the reply rather than the bytes this step already consumed.
+        switch step {
+        case .incomplete:
+            buffer.moveReaderIndex(to: start)
+            pending = buffer
+        case .progressed:
+            pending = buffer
+        case .established:
             pending = buffer
             establish(context: context)
+        case .rejected:
+            pending = nil
+            fail(context: context)
+        }
+    }
 
-        case .established:
-            break
+    /// The two-byte method selection, answered with the request if the hop took no-auth.
+    private func readGreeting(context: ChannelHandlerContext, from buffer: inout ByteBuffer) -> Step {
+        guard let version = buffer.readInteger(as: UInt8.self),
+              let method = buffer.readInteger(as: UInt8.self)
+        else { return .incomplete }
+        guard version == Self.version, method == Self.methodNoAuthentication else { return .rejected }
+        // A SOCKS address carries a one-byte length, so a longer name cannot be expressed;
+        // fail rather than truncate to the wrong host.
+        let hostBytes = Array(targetHost.utf8)
+        guard hostBytes.count <= 255 else { return .rejected }
+        state = .request
+        send(context: context, bytes: requestBytes(hostBytes))
+        return .progressed
+    }
+
+    /// What the bound-address field of a CONNECT reply looks like.
+    private enum BoundAddress {
+        /// The address bytes plus the two port bytes still owed.
+        case length(Int)
+        /// A domain address whose length byte has not arrived yet.
+        case needMore
+        /// An address type this client cannot skip.
+        case unsupported
+    }
+
+    /// The CONNECT reply: a version, a status, and a bound address whose length varies.
+    private func readReply(context: ChannelHandlerContext, from buffer: inout ByteBuffer) -> Step {
+        guard let version = buffer.readInteger(as: UInt8.self),
+              let reply = buffer.readInteger(as: UInt8.self),
+              buffer.readInteger(as: UInt8.self) != nil,  // reserved
+              let addressType = buffer.readInteger(as: UInt8.self)
+        else { return .incomplete }
+        guard version == Self.version, reply == 0x00 else { return .rejected }
+        switch boundAddressLength(addressType, from: &buffer) {
+        case .length(let length):
+            guard buffer.readableBytes >= length + 2 else { return .incomplete }
+            buffer.moveReaderIndex(forwardBy: length + 2)
+            return .established
+        case .needMore:
+            return .incomplete
+        case .unsupported:
+            return .rejected
+        }
+    }
+
+    /// The address bytes still owed for `addressType`, or why they cannot be skipped.
+    private func boundAddressLength(_ addressType: UInt8, from buffer: inout ByteBuffer) -> BoundAddress {
+        switch addressType {
+        case 0x01: return .length(4)
+        case 0x04: return .length(16)
+        case Self.addressDomain:
+            guard let length = buffer.readInteger(as: UInt8.self) else { return .needMore }
+            return .length(Int(length))
+        default: return .unsupported
         }
     }
 
