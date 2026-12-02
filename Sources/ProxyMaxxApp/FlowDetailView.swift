@@ -166,7 +166,7 @@ struct FlowDetailView: View {
                 .textSelection(.enabled)
                 .lineLimit(3)
             HStack(spacing: 14) {
-                Text(L10n.format("inspector.metric", L10n.string("common.timestamp"), TimeFormatting.clockTime(flow.timing.start)))
+                Text(L10n.format("inspector.metric", L10n.string("common.timestamp"), TimeFormatting.humanReadable(flow.timing.start)))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 metric(L10n.string("common.total"), flow.timing.total)
