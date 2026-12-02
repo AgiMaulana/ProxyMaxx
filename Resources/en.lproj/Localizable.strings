@@ -624,6 +624,8 @@
 "menu.mapRemote" = "Map Remote…";
 "inspector.remappedBy" = "Remapped by";
 "inspector.remappedTo" = "Sent to";
+"inspector.dnsSpoofedBy" = "DNS spoofed by";
+"inspector.dnsSpoofedTo" = "Dial address";
 "mapRemote.title" = "Map Remote";
 "mapRemote.enabled" = "On";
 "mapRemote.newRule" = "New Rule";
@@ -734,6 +736,37 @@
 "inspector.schemaMissingHelp" = "A rule or the Content-Type names this message type, but no imported .desc defines it, so fields show as numbers. Import the descriptor set in Tools → Protobuf.";
 
 /* MARK: Reverse Proxy */
+"common.dnsSpoofing" = "DNS Spoofing";
+"menu.dnsSpoofing" = "DNS Spoofing…";
+
+"dns.title" = "DNS Spoofing";
+"dns.subtitle" = "Dial another address for a host, without changing what the client asked for";
+"dns.enabled" = "On";
+"dns.enabledColumn" = "Enabled";
+"dns.order" = "#";
+"dns.newRule" = "New Rule";
+"dns.newRuleTitle" = "New Rule";
+"dns.editRuleTitle" = "Edit Rule";
+"dns.filterPlaceholder" = "Filter by name, host or address";
+"dns.count" = "%lld rules";
+"dns.empty" = "No rules yet. A rule sends a matched host's dial to another address.";
+"dns.noMatches" = "No rules match this filter.";
+"dns.clearFilters" = "Clear Filter";
+"dns.enableRule" = "Enable Rule";
+"dns.disableRule" = "Disable Rule";
+"dns.matchStyleColumn" = "Match Style";
+"dns.matchStyle" = "Match Style";
+"dns.host" = "Host";
+"dns.hostPlaceholder" = "api.example.com";
+"dns.hostHelp" = "Matched against the host name only. The client, the Host header and TLS SNI all keep the original name.";
+"dns.target" = "Dial Address";
+"dns.targetPlaceholder" = "127.0.0.1";
+"dns.targetHelp" = "An IPv4/IPv6 literal or another host name. The connection goes here, but TLS still verifies the original host.";
+"dns.matching" = "Match";
+"dns.namePlaceholder" = "Untitled";
+"dns.invalidRule" = "A rule needs a host to match and an address to dial.";
+"dns.help" = "Only the dial address changes: the captured URL, the Host header and TLS SNI stay as the client sent them, so a spoofed HTTPS request verifies against the local CA.";
+
 "common.reverseProxy" = "Reverse Proxy";
 "menu.reverseProxy" = "Reverse Proxy…";
 "inspector.viaInlet" = "Via";

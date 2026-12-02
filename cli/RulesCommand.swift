@@ -13,12 +13,12 @@ enum RulesCommand {
     /// Tools with a working rule set behind them.
     static let supportedTools = [
         "map-local", "map-remote", "ssl-proxying", "block-list", "allow-list",
-        "protobuf", "reverse-proxy",
+        "protobuf", "reverse-proxy", "dns-spoofing",
     ]
     /// Every tool the shipped CLI names, so an agent gets the same vocabulary here and a
     /// precise "not in this build" instead of "unknown command" for the rest.
     static let knownTools = supportedTools + [
-        "breakpoint", "scripting", "network-condition", "dns-spoofing",
+        "breakpoint", "scripting", "network-condition",
     ]
 
     static func run(_ arguments: Arguments) async throws {
@@ -39,7 +39,7 @@ enum RulesCommand {
                 tool: tool,
                 action: action,
                 code: "unsupported",
-                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy and ssl-proxying are implemented."
+                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy, dns-spoofing and ssl-proxying are implemented."
             )
         }
         switch tool {
@@ -47,6 +47,7 @@ enum RulesCommand {
         case "map-remote": try await mapRemote(action: action, arguments: rest)
         case "protobuf": try await protobuf(action: action, arguments: rest)
         case "reverse-proxy": try await inlet(action: action, arguments: rest)
+        case "dns-spoofing": try await dnsSpoofing(action: action, arguments: rest)
         case "block-list": try await blockList(tool: tool, list: .block, action: action, arguments: rest)
         case "allow-list": try await blockList(tool: tool, list: .allow, action: action, arguments: rest)
         default: try await sslProxying(action: action, arguments: rest)
@@ -966,6 +967,173 @@ enum RulesCommand {
         }
     }
 
+    // MARK: - DNS Spoofing
+
+    private static func dnsSpoofing(action: String, arguments: Arguments) async throws {
+        switch action {
+        case "list": try await listDns(arguments)
+        case "get": try await getDns(arguments)
+        case "create": try await createDns(arguments)
+        case "update": try await updateDns(arguments)
+        case "delete": try await deleteDns(arguments)
+        case "enable": try await setDnsEnabled(arguments, enabled: true)
+        case "disable": try await setDnsEnabled(arguments, enabled: false)
+        default:
+            throw CLIError("dns-spoofing has no '\(action)' action", hint: "list|get|create|update|delete|enable|disable")
+        }
+    }
+
+    /// The rules and the master switch, from the app when it owns the engine and from the
+    /// rule file otherwise — the same transport the other tools use.
+    private static func dnsSnapshot(_ arguments: Arguments) async throws -> (rules: [DnsRule], enabled: Bool) {
+        guard RuleCommand.appOwned(for: arguments) else {
+            let file = try RuleCommand.loadRulesFile(RuleCommand.resolveRulesFile(arguments))
+            return (file.dnsRules, file.isDnsSpoofingEnabled)
+        }
+        guard let result = try await RuleCommand.deliver(.listBundles, tool: "dns-spoofing"),
+              let rules = result.dnsRules else {
+            throw CLIError("the GUI app did not return its live DNS Spoofing rules")
+        }
+        return (rules, true)
+    }
+
+    private static func listDns(_ arguments: Arguments) async throws {
+        let snapshot = try await dnsSnapshot(arguments)
+        var rules = snapshot.rules
+        if let only = try boolValue(arguments, "enabled") {
+            rules = rules.filter { $0.isEnabled == only }
+        }
+        RulesEnvelope.emit(
+            tool: "dns-spoofing",
+            action: "list",
+            data: ["enabled": snapshot.enabled, "rules": rules.map(DnsJSON.object)]
+        )
+    }
+
+    private static func getDns(_ arguments: Arguments) async throws {
+        let snapshot = try await dnsSnapshot(arguments)
+        guard let id = idArgument(arguments),
+              let rule = snapshot.rules.first(where: { $0.id == id })
+        else {
+            RulesEnvelope.fail(tool: "dns-spoofing", action: "get", code: "not_found", message: "no rule with that id")
+        }
+        RulesEnvelope.emit(tool: "dns-spoofing", action: "get", data: DnsJSON.object(rule))
+    }
+
+    private static func createDns(_ arguments: Arguments) async throws {
+        var rule = DnsRule()
+        if let input = arguments.value("input") {
+            try DnsJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        if let host = arguments.positional.first { rule.host = host }
+        try applyDnsFlags(arguments, to: &rule)
+
+        guard !rule.host.trimmingCharacters(in: .whitespaces).isEmpty else {
+            RulesEnvelope.fail(
+                tool: "dns-spoofing", action: "create", code: "invalid_input",
+                message: "create needs a host, e.g. `rules dns-spoofing create api.example.com --to 127.0.0.1`"
+            )
+        }
+        guard rule.isActionable else {
+            RulesEnvelope.fail(
+                tool: "dns-spoofing", action: "create", code: "invalid_input",
+                message: "create needs an address to dial, e.g. --to 127.0.0.1"
+            )
+        }
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.add, dnsRule: rule, tool: "dns-spoofing")?.dnsRule ?? rule
+        } else {
+            let url = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(url)
+            file.dnsRules.append(rule)
+            try file.write(to: url)
+        }
+        RulesEnvelope.emit(tool: "dns-spoofing", action: "create", data: DnsJSON.object(rule))
+    }
+
+    private static func updateDns(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "dns-spoofing", action: "update", code: "invalid_input", message: "update needs a rule id")
+        }
+        let path = RuleCommand.resolveRulesFile(arguments)
+        let snapshot = try await dnsSnapshot(arguments)
+        guard var rule = snapshot.rules.first(where: { $0.id == id }) else {
+            RulesEnvelope.fail(tool: "dns-spoofing", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+        }
+        if let input = arguments.value("input") {
+            try DnsJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        try applyDnsFlags(arguments, to: &rule)
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.update, dnsRule: rule, tool: "dns-spoofing")?.dnsRule ?? rule
+        } else {
+            var file = try RuleCommand.loadRulesFile(path)
+            guard let index = file.dnsRules.firstIndex(where: { $0.id == id }) else {
+                RulesEnvelope.fail(tool: "dns-spoofing", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+            }
+            file.dnsRules[index] = rule
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "dns-spoofing", action: "update", data: DnsJSON.object(rule))
+    }
+
+    private static func deleteDns(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "dns-spoofing", action: "delete", code: "invalid_input", message: "delete needs a rule id")
+        }
+        if RuleCommand.appOwned(for: arguments) {
+            _ = try await RuleCommand.deliver(
+                .remove, target: RuleCommand.Selector(id: id, name: nil, url: nil), tool: "dns-spoofing"
+            )
+        } else {
+            let path = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(path)
+            file.dnsRules.removeAll { $0.id == id }
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "dns-spoofing", action: "delete", data: ["id": id.uuidString])
+    }
+
+    /// With an id, flip one rule; without one, flip the tool's master switch.
+    private static func setDnsEnabled(_ arguments: Arguments, enabled: Bool) async throws {
+        if let id = idArgument(arguments) {
+            if RuleCommand.appOwned(for: arguments) {
+                _ = try await RuleCommand.deliver(
+                    enabled ? .enable : .disable,
+                    target: RuleCommand.Selector(id: id, name: nil, url: nil),
+                    tool: "dns-spoofing"
+                )
+            } else {
+                let path = RuleCommand.resolveRulesFile(arguments)
+                var file = try RuleCommand.loadRulesFile(path)
+                guard let index = file.dnsRules.firstIndex(where: { $0.id == id }) else {
+                    RulesEnvelope.fail(tool: "dns-spoofing", action: enabled ? "enable" : "disable", code: "not_found", message: "no rule with id \(id.uuidString)")
+                }
+                file.dnsRules[index].isEnabled = enabled
+                try file.write(to: path)
+            }
+            RulesEnvelope.emit(tool: "dns-spoofing", action: enabled ? "enable" : "disable", data: ["id": id.uuidString, "enabled": enabled])
+            return
+        }
+        try await setToolSwitch(fileTool: "dns-spoofing", enabled: enabled, arguments: arguments)
+        RulesEnvelope.emit(tool: "dns-spoofing", action: enabled ? "enable" : "disable", data: ["enabled": enabled])
+    }
+
+    private static func applyDnsFlags(_ arguments: Arguments, to rule: inout DnsRule) throws {
+        if let name = arguments.value("name") { rule.name = name }
+        if let match = arguments.value("match") {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let enabled = try boolValue(arguments, "enabled") { rule.isEnabled = enabled }
+        if let target = arguments.value("to") { rule.targetHost = target.trimmingCharacters(in: .whitespaces) }
+        if let target = arguments.value("target") { rule.targetHost = target.trimmingCharacters(in: .whitespaces) }
+    }
+
     // MARK: - SSL Proxying
 
     private static func sslProxying(action: String, arguments: Arguments) async throws {
@@ -1038,6 +1206,7 @@ enum RulesCommand {
             case "allow-list": file.isAllowListEnabled = enabled
             case "map-remote": file.isMapRemoteEnabled = enabled
             case "reverse-proxy": file.isInletEnabled = enabled
+            case "dns-spoofing": file.isDnsSpoofingEnabled = enabled
             default: file.isSSLProxyingEnabled = enabled
             }
             try file.write(to: path)

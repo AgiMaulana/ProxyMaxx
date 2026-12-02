@@ -382,6 +382,28 @@ Local. A `--to` URL may carry a path. `--path` replaces the request's path; leav
 to keep the path and query the client asked for. The flow a remap produces carries
 `remapped: true`, `remappedBy` and `remappedTo`.
 
+### DNS Spoofing
+
+`rules dns-spoofing` sends a matched host name's dial to another address without changing
+the client's URL, the `Host` header or TLS SNI. A spoofed HTTPS request still verifies
+against the local CA, because only the address the proxy connects to changes.
+
+```sh
+proxymaxx-cli rules dns-spoofing create 'api.example.com' --to 127.0.0.1 --name local-api
+proxymaxx-cli rules dns-spoofing create '*.example.test' --to 10.0.0.5 --match wildcard
+
+proxymaxx-cli rules dns-spoofing list [--enabled true|false]
+proxymaxx-cli rules dns-spoofing update <id> --to 10.0.0.6
+proxymaxx-cli rules dns-spoofing delete <id>
+proxymaxx-cli rules dns-spoofing disable          # the whole tool
+proxymaxx-cli dns-spoofing on | off
+```
+
+Fields: `--name --match contains|wildcard|regex|exact --enabled`, plus `--to ADDR` (or
+`--target`) naming an IPv4/IPv6 literal or another host. Only the address changes; the port
+is the request's own. A positional host names the pattern. The flow a spoof produces keeps
+the client's URL and carries `dnsSpoofed: true`, `dnsSpoofedBy` and `dnsSpoofedTo`.
+
 ### Allow and Block lists
 
 `rules block-list` and `rules allow-list` take the same verbs as `rules map-local` and
@@ -549,8 +571,8 @@ These names are recognised but not implemented, so an agent that discovers them 
 mistake a missing feature for a crash. Each answers with an `unsupported` envelope and exits
 `1`:
 
-`scripting`, `reverse-proxy`, `network-condition`, `no-caching`,
-`dns-spoofing`, `breakpoint`, `mcp`, `activate`, `unlink`, `custom-cert`, `export-log`.
+`scripting`, `network-condition`, `no-caching`, `breakpoint`, `mcp`, `activate`, `unlink`,
+`custom-cert`, `export-log`.
 
 Bare `block-list` and `allow-list` are also recognised but answer with a pointer instead:
 the lists are managed through `rules block-list …` and `rules allow-list …`, which is the

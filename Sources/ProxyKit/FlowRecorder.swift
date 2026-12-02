@@ -88,6 +88,16 @@ final class FlowRecorder: @unchecked Sendable {
         mutate { $0.inletSource = description }
     }
 
+    /// Record that a DNS Spoofing rule changed the address this request was dialled
+    /// against, naming the rule and the address. The captured request keeps the host the
+    /// client asked for, so the inspector shows both sides of the substitution.
+    func markDNSSpoofed(rule: String, target: String) {
+        mutate { flow in
+            flow.dnsSpoofedBy = rule
+            flow.dnsSpoofedTo = target
+        }
+    }
+
     func markRemapped(_ resolution: MapRemoteResolution) {
         mutate { flow in
             flow.remappedBy = resolution.ruleName

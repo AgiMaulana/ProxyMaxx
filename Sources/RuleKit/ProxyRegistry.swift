@@ -138,6 +138,8 @@ public enum CommandIPC {
         public let blockRule: BlockRule?
         /// `add`/`update` for the Map Remote list: the rule to insert or replace.
         public let mapRemoteRule: MapRemoteRule?
+        /// `add`/`update` for the DNS Spoofing list: the rule to insert or replace.
+        public let dnsRule: DnsRule?
         /// `add`/`update` for the Reverse Proxy entries: the entry to insert or replace.
         public let inletRule: InletRule?
         /// Selector for `remove`, `enable`, `disable`; first present field wins.
@@ -166,6 +168,7 @@ public enum CommandIPC {
             rule: MapLocalRule? = nil,
             blockRule: BlockRule? = nil,
             mapRemoteRule: MapRemoteRule? = nil,
+            dnsRule: DnsRule? = nil,
             inletRule: InletRule? = nil,
             targetID: String? = nil,
             targetName: String? = nil,
@@ -185,6 +188,7 @@ public enum CommandIPC {
             self.rule = rule
             self.blockRule = blockRule
             self.mapRemoteRule = mapRemoteRule
+            self.dnsRule = dnsRule
             self.inletRule = inletRule
             self.targetID = targetID
             self.targetName = targetName
@@ -215,6 +219,10 @@ public enum CommandIPC {
         public let mapRemoteRule: MapRemoteRule?
         /// The Map Remote rules a `list` request answered with, in evaluation order.
         public let mapRemoteRules: [MapRemoteRule]?
+        /// The DNS Spoofing rule an `add` or `update` inserted or replaced.
+        public let dnsRule: DnsRule?
+        /// The DNS Spoofing rules a `list` request answered with, in evaluation order.
+        public let dnsRules: [DnsRule]?
         /// The Reverse Proxy entry an `add` or `update` inserted or replaced.
         public let inletRule: InletRule?
         /// The Reverse Proxy entries a `list` request answered with, in list order.
@@ -234,6 +242,8 @@ public enum CommandIPC {
             blockRules: [BlockRule]? = nil,
             mapRemoteRule: MapRemoteRule? = nil,
             mapRemoteRules: [MapRemoteRule]? = nil,
+            dnsRule: DnsRule? = nil,
+            dnsRules: [DnsRule]? = nil,
             inletRule: InletRule? = nil,
             inletRules: [InletRule]? = nil,
             applied: Int? = nil,
@@ -250,6 +260,8 @@ public enum CommandIPC {
             self.blockRules = blockRules
             self.mapRemoteRule = mapRemoteRule
             self.mapRemoteRules = mapRemoteRules
+            self.dnsRule = dnsRule
+            self.dnsRules = dnsRules
             self.inletRule = inletRule
             self.inletRules = inletRules
             self.applied = applied

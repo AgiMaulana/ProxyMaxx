@@ -48,6 +48,13 @@ public struct Flow: Identifiable, Codable, Sendable {
     /// forwarding to a fixed upstream), naming the entry and the upstream. Optional so
     /// session logs written before the tool existed still decode.
     public var inletSource: String?
+    /// Set when a DNS Spoofing rule sent the dial to another address, naming the rule.
+    /// The captured request still names the host the client asked for; only the dial
+    /// address changed. Optional so session logs written before the tool existed decode.
+    public var dnsSpoofedBy: String?
+    /// The address a DNS Spoofing rule dialled instead of the host's own. Nil unless
+    /// `dnsSpoofedBy` is set.
+    public var dnsSpoofedTo: String?
     /// Frames exchanged after a `101 Switching Protocols` response. Nil on everything
     /// that is not a WebSocket flow; optional so session logs written before frame
     /// capture existed still decode.
@@ -82,6 +89,8 @@ public struct Flow: Identifiable, Codable, Sendable {
         remappedBy: String? = nil,
         remappedTo: String? = nil,
         inletSource: String? = nil,
+        dnsSpoofedBy: String? = nil,
+        dnsSpoofedTo: String? = nil,
         webSocketMessages: [WebSocketMessage]? = nil,
         isPinned: Bool = false,
         colorTag: Int? = nil,
@@ -106,6 +115,8 @@ public struct Flow: Identifiable, Codable, Sendable {
         self.remappedBy = remappedBy
         self.remappedTo = remappedTo
         self.inletSource = inletSource
+        self.dnsSpoofedBy = dnsSpoofedBy
+        self.dnsSpoofedTo = dnsSpoofedTo
         self.webSocketMessages = webSocketMessages
         self.isPinned = isPinned
         self.colorTag = colorTag
@@ -147,6 +158,9 @@ public struct Flow: Identifiable, Codable, Sendable {
 
     /// True when this request arrived through a Reverse Proxy listener.
     public var isInlet: Bool { inletSource != nil }
+
+    /// True when a DNS Spoofing rule changed the address this request was dialled against.
+    public var isDNSSpoofed: Bool { dnsSpoofedBy != nil }
 
     /// Approximate in-memory payload bytes for this flow (request body, response body, and WebSocket frames).
     public var payloadBytes: Int {

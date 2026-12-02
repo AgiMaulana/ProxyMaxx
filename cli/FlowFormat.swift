@@ -28,6 +28,11 @@ enum FlowFormat {
         var remapped: Bool
         var remappedBy: String?
         var remappedTo: String?
+        /// True when a DNS Spoofing rule changed the dial address, naming it in
+        /// `dnsSpoofedBy` and its target in `dnsSpoofedTo`.
+        var dnsSpoofed: Bool
+        var dnsSpoofedBy: String?
+        var dnsSpoofedTo: String?
         /// True when the request arrived through a Reverse Proxy listener, naming the
         /// entry and upstream in `inletSource`.
         var inlet: Bool
@@ -89,6 +94,9 @@ enum FlowFormat {
             remapped: flow.isRemapped,
             remappedBy: flow.remappedBy,
             remappedTo: flow.remappedTo,
+            dnsSpoofed: flow.isDNSSpoofed,
+            dnsSpoofedBy: flow.dnsSpoofedBy,
+            dnsSpoofedTo: flow.dnsSpoofedTo,
             inlet: flow.isInlet,
             inletSource: flow.inletSource,
             durationMs: flow.timing.total.map { ($0 * 1000).rounded() },
