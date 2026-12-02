@@ -135,3 +135,18 @@ private final class OriginHandler: ChannelInboundHandler {
         context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
     }
 }
+
+/// The environment a `curl` in an integration test must run under.
+///
+/// The tests point curl at a loopback proxy, and a developer machine (or CI image) that
+/// exports `no_proxy=127.0.0.1,localhost` would make curl skip that proxy entirely and
+/// reach the origin directly — every assertion in these tests then reads `from-origin`
+/// while the proxy sees nothing. The proxy is chosen explicitly with `--proxy`, so the
+/// bypass variables are removed rather than inherited.
+func curlEnvironment() -> [String: String] {
+    var environment = ProcessInfo.processInfo.environment
+    for key in ["no_proxy", "NO_PROXY", "ALL_PROXY", "all_proxy"] {
+        environment.removeValue(forKey: key)
+    }
+    return environment
+}

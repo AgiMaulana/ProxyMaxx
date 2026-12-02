@@ -302,6 +302,7 @@ final class MapLocalIntegrationTests: XCTestCase {
         arguments.append(url)
 
         let process = Process()
+        process.environment = curlEnvironment()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
         process.arguments = arguments
         let pipe = Pipe()

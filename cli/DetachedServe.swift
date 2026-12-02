@@ -9,7 +9,16 @@ import RuleKit
 /// reading stdout. The background copy inherits every other flag (ports, rule file,
 /// session log), so nothing about the run differs except who waits.
 enum DetachedServe {
-    static func launch() throws {
+    /// - Parameters:
+    ///   - arguments: The full child command line, starting with `serve`; defaults to the
+    ///     command the user typed.
+    ///   - announce: Whether to print the status line and the start notice. A caller that
+    ///     owns stdout (such as `android install`) keeps it clean by opting out.
+    @discardableResult
+    static func launch(
+        _ arguments: [String] = Array(CommandLine.arguments.dropFirst()),
+        announce: Bool = true
+    ) throws -> ProxyRegistryEntry {
         guard let executable = Bundle.main.executablePath else {
             throw CLIError("could not locate the proxymaxx-cli executable to detach")
         }
@@ -18,7 +27,7 @@ enum DetachedServe {
         process.executableURL = URL(fileURLWithPath: executable)
         // Re-run the very command the user typed (including `serve … --detach`); the
         // PROXYMAXX_DETACHED marker is what stops the child from detaching again.
-        process.arguments = Array(CommandLine.arguments.dropFirst())
+        process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
         environment["PROXYMAXX_DETACHED"] = "1"
         process.environment = environment
@@ -53,9 +62,11 @@ enum DetachedServe {
         while Date() < deadline {
             if !process.isRunning { break }
             if let entry = ProxyRegistry.read(), entry.pid == Int(process.processIdentifier) {
-                print(statusLine(for: entry))
-                note("detached on 127.0.0.1:\(entry.httpPort) (pid \(entry.pid)); log \(logURL.path); stop with `proxymaxx-cli stop`")
-                return
+                if announce {
+                    print(statusLine(for: entry))
+                    note("detached on 127.0.0.1:\(entry.httpPort) (pid \(entry.pid)); log \(logURL.path); stop with `proxymaxx-cli stop`")
+                }
+                return entry
             }
             Thread.sleep(forTimeInterval: 0.1)
         }

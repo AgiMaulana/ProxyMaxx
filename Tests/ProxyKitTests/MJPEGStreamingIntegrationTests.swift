@@ -40,6 +40,7 @@ final class MJPEGStreamingIntegrationTests: XCTestCase {
         // Use curl to download the 100 MB stream through the proxy, discarding body to /dev/null
         // and writing total bytes received via %{size_download}
         let process = Process()
+        process.environment = curlEnvironment()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
         process.arguments = [
             "-sS",
