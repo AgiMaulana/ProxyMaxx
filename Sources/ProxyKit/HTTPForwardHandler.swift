@@ -19,7 +19,9 @@ final class TunnelRelayHandler: ChannelInboundHandler, RemovableChannelHandler {
 
     private let lock = NSLock()
     private var peerChannel: Channel?
-    /// Bytes that arrived before the peer was wired up, flushed as soon as it is.
+    /// When true, incoming bytes are held in `pending` until `resume()` is called.
+    private var paused = false
+    /// Bytes that arrived before the peer was wired up (or while paused), flushed when ready.
     private var pending: [ByteBuffer] = []
     private var reportedClosed = false
     /// Invoked at most once, when this side of the relay sees the connection end. The
@@ -39,8 +41,13 @@ final class TunnelRelayHandler: ChannelInboundHandler, RemovableChannelHandler {
         set {
             lock.lock()
             peerChannel = newValue
-            let buffered = pending
-            pending.removeAll()
+            let buffered: [ByteBuffer]
+            if newValue != nil && !paused {
+                buffered = pending
+                pending.removeAll()
+            } else {
+                buffered = []
+            }
             lock.unlock()
             guard let newValue else { return }
             for buffer in buffered {
@@ -49,10 +56,41 @@ final class TunnelRelayHandler: ChannelInboundHandler, RemovableChannelHandler {
         }
     }
 
+    var isPaused: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return paused
+    }
+
+    /// Hold incoming bytes instead of forwarding them to `peer`.
+    func pause() {
+        lock.lock()
+        paused = true
+        lock.unlock()
+    }
+
+    /// Resume forwarding and flush any bytes buffered while paused.
+    func resume() {
+        lock.lock()
+        paused = false
+        let peer = peerChannel
+        let buffered: [ByteBuffer]
+        if peer != nil {
+            buffered = pending
+            pending.removeAll()
+        } else {
+            buffered = []
+        }
+        lock.unlock()
+        guard let peer else { return }
+        for buffer in buffered {
+            peer.writeAndFlush(NIOAny(IOData.byteBuffer(buffer)), promise: nil)
+        }
+    }
+
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let buffer = unwrapInboundIn(data)
         lock.lock()
-        if let peer = peerChannel {
+        if let peer = peerChannel, !paused {
             lock.unlock()
             peer.writeAndFlush(NIOAny(IOData.byteBuffer(buffer)), promise: nil)
         } else {
@@ -143,6 +181,8 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
     /// a reference the response would never be sent. Kept per connection, because a
     /// keep-alive client can have more than one delayed response in flight.
     private var pendingWrites: [PendingLocalWrite] = []
+    /// Paused breakpoint IDs belonging to this connection, cancelled if the client drops.
+    private var activeBreakpointIDs: Set<UUID> = []
 
     private let clientApp: ClientApp?
 
@@ -201,6 +241,12 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
     func channelInactive(context: ChannelHandlerContext) {
         // A delayed write has nobody left to serve once the client is gone.
         pendingWrites.removeAll()
+        if let engine {
+            for id in activeBreakpointIDs {
+                engine.breakpoints.cancel(id: id)
+            }
+        }
+        activeBreakpointIDs.removeAll()
         context.fireChannelInactive()
     }
 
@@ -360,17 +406,85 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             }
         }
 
-        // The request a script rewrote is the one rules match and the one that is dialled.
-        var effectiveTarget = resolved
-        if scriptDecision != nil {
-            effectiveTarget = ResolvedTarget(
-                scheme: request.scheme,
-                host: request.host,
-                port: request.port,
-                path: request.path,
-                isIntercepted: resolved.isIntercepted
-            )
+        // Request breakpoint runs before Map Local / Map Remote / Block / Upstream so an
+        // edited request can change routing or headers, or answer immediately with a mock.
+        let bpRule = engine.breakpointMatch(for: request)
+        if let bpRule, bpRule.breakOnRequest {
+            recorder.markBreakpointed(bpRule.displayName)
+            let pauseID = UUID()
+            activeBreakpointIDs.insert(pauseID)
+            engine.breakpoints.pauseRequest(
+                id: pauseID,
+                flowID: recorder.id,
+                ruleName: bpRule.displayName,
+                request: request
+            ) { [weak self] resolution in
+                guard let self else { return }
+                channel.eventLoop.execute {
+                    self.activeBreakpointIDs.remove(pauseID)
+                    switch resolution {
+                    case .resumeRequest(let edited):
+                        if edited != request {
+                            recorder.replaceRequest(edited)
+                        }
+                        self.continueForwarding(
+                            channel: channel,
+                            head: head,
+                            request: edited,
+                            originalResolved: resolved,
+                            scriptDecision: scriptDecision,
+                            recorder: recorder,
+                            engine: engine
+                        )
+                    case .respond(let mock):
+                        recorder.recordBreakpointedResponse(mock, source: bpRule.displayName)
+                        self.writeResponse(mock, on: channel, keepAlive: head.isKeepAlive, suppressBody: head.method == .HEAD)
+                    case .abort:
+                        recorder.fail("Aborted at breakpoint")
+                        self.respond(on: channel, status: .badGateway, message: "Aborted at breakpoint")
+                    default:
+                        self.continueForwarding(
+                            channel: channel,
+                            head: head,
+                            request: request,
+                            originalResolved: resolved,
+                            scriptDecision: scriptDecision,
+                            recorder: recorder,
+                            engine: engine
+                        )
+                    }
+                }
+            }
+            return
         }
+
+        continueForwarding(
+            channel: channel,
+            head: head,
+            request: request,
+            originalResolved: resolved,
+            scriptDecision: scriptDecision,
+            recorder: recorder,
+            engine: engine
+        )
+    }
+
+    private func continueForwarding(
+        channel: Channel,
+        head: HTTPRequestHead,
+        request: HTTPRequest,
+        originalResolved: ResolvedTarget,
+        scriptDecision: ProxyEngine.ScriptDecision?,
+        recorder: FlowRecorder,
+        engine: ProxyEngine
+    ) {
+        let effectiveTarget = ResolvedTarget(
+            scheme: request.scheme,
+            host: request.host,
+            port: request.port,
+            path: request.path,
+            isIntercepted: originalResolved.isIntercepted
+        )
 
         // Throttling is orthogonal to the verdict chain below: a matched rule shapes how
         // fast the forwarded exchange moves, not whether it is forwarded. Resolved here so
@@ -394,7 +508,7 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 host: rule.upstreamHost,
                 port: rule.upstreamPort,
                 path: request.path,
-                isIntercepted: resolved.isIntercepted
+                isIntercepted: originalResolved.isIntercepted
             )
             keepsOriginalHost = rule.keepsClientHost
             recorder.markInlet("\(rule.displayName) → \(rule.upstreamDescription)")
@@ -421,9 +535,23 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         // called, and the remap is named beside it. A rule that keeps the original host
         // leaves `Host` as the client sent it, so an origin routing on vhosts still
         // recognises the site.
-        var upstreamHead = HTTPRequestHead(version: head.version, method: head.method, uri: dialTarget.path)
+        let method = HTTPMethod(rawValue: request.method)
+        var upstreamHead = HTTPRequestHead(version: head.version, method: method, uri: dialTarget.path)
         var upstreamHeaders = request.headers
-        if !keepsOriginalHost { upstreamHeaders["Host"] = dialTarget.hostHeader }
+        if !keepsOriginalHost {
+            if upstreamHeaders["Host"] == nil
+                || dialTarget.host != originalResolved.host
+                || dialTarget.port != originalResolved.port
+                || upstreamHeaders["Host"] == originalResolved.hostHeader
+            {
+                upstreamHeaders["Host"] = dialTarget.hostHeader
+            }
+        }
+        let outgoingBody = request.body
+        if !outgoingBody.isEmpty || upstreamHeaders["Content-Length"] != nil {
+            upstreamHeaders.remove(name: "Transfer-Encoding")
+            upstreamHeaders["Content-Length"] = "\(outgoingBody.count)"
+        }
         upstreamHead.headers = upstreamHeaders.nio
 
         // A DNS Spoofing match changes only the address the dial reaches; the captured
@@ -431,6 +559,8 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         if let spoof = engine.dnsOverride(for: dialTarget.host), spoof.isActionable {
             recorder.markDNSSpoofed(rule: spoof.displayName, target: spoof.targetHost)
         }
+
+        let responseBreakpointRule = engine.breakpointMatch(for: request)
 
         engine.connectUpstream(
             host: dialTarget.host,
@@ -456,7 +586,9 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 clientKeepAlive: head.isKeepAlive,
                 host: dialTarget.host,
                 throttle: throttle,
-                transform: transform
+                transform: transform,
+                responseBreakpointRule: responseBreakpointRule,
+                requestForBreakpoint: request
             )
             return upstreamChannel.pipeline.addHandler(HTTPRequestEncoder(), name: ProxyEngine.HandlerName.upstreamEncoder)
                 // `.forwardBytes` is what makes a WebSocket work: after a `101` the
@@ -472,8 +604,8 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             // A throttled upload is paced chunk by chunk; an unthrottled one goes in one
             // write, which is what every request did before Network Throttling existed.
             if let profile = throttle?.profile, !profile.isPassthrough {
-                var buffer = upstreamChannel.allocator.buffer(capacity: body.count)
-                buffer.writeBytes(body)
+                var buffer = upstreamChannel.allocator.buffer(capacity: outgoingBody.count)
+                buffer.writeBytes(outgoingBody)
                 return RequestBodyPacer.write(
                     head: upstreamHead,
                     body: buffer,
@@ -482,7 +614,6 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 )
             }
             upstreamChannel.write(NIOAny(HTTPClientRequestPart.head(upstreamHead)), promise: nil)
-            let outgoingBody = request.body
             if outgoingBody.isEmpty {
                 return upstreamChannel.writeAndFlush(NIOAny(HTTPClientRequestPart.end(nil)))
             }

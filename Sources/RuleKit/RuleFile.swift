@@ -32,6 +32,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
     /// Scripting rules and whether the scripts run at all.
     public var isScriptingEnabled: Bool
     public var scriptRules: [ScriptRule]
+    /// Breakpoint rules and whether breakpoint pausing is active.
+    public var isBreakpointEnabled: Bool
+    public var breakpointRules: [BreakpointRule]
 
     public init(
         isSSLProxyingEnabled: Bool = true,
@@ -54,7 +57,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
         isThrottlingEnabled: Bool = true,
         throttlingRules: [ThrottlingRule] = [],
         isScriptingEnabled: Bool = false,
-        scriptRules: [ScriptRule] = []
+        scriptRules: [ScriptRule] = [],
+        isBreakpointEnabled: Bool = true,
+        breakpointRules: [BreakpointRule] = []
     ) {
         self.isSSLProxyingEnabled = isSSLProxyingEnabled
         self.sslProxyingPolicy = sslProxyingPolicy
@@ -77,6 +82,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         self.throttlingRules = throttlingRules
         self.isScriptingEnabled = isScriptingEnabled
         self.scriptRules = scriptRules
+        self.isBreakpointEnabled = isBreakpointEnabled
+        self.breakpointRules = breakpointRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -101,6 +108,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         case throttlingRules
         case isScriptingEnabled
         case scriptRules
+        case isBreakpointEnabled
+        case breakpointRules
     }
 
     /// Existing ordinary rules survive upgrades; imported ownership is optional.
@@ -131,6 +140,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         throttlingRules = try container.decodeIfPresent([ThrottlingRule].self, forKey: .throttlingRules) ?? []
         isScriptingEnabled = try container.decodeIfPresent(Bool.self, forKey: .isScriptingEnabled) ?? false
         scriptRules = try container.decodeIfPresent([ScriptRule].self, forKey: .scriptRules) ?? []
+        isBreakpointEnabled = try container.decodeIfPresent(Bool.self, forKey: .isBreakpointEnabled) ?? true
+        breakpointRules = try container.decodeIfPresent([BreakpointRule].self, forKey: .breakpointRules) ?? []
     }
 
     /// Read a rule file, falling back to defaults when it is missing or corrupt.

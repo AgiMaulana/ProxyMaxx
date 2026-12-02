@@ -87,6 +87,9 @@ struct ProxyMaxxApp: App {
                 Button("menu.scripting") { model.showScriptingWindow = true }
                     .keyboardShortcut("j", modifiers: [.command, .shift])
 
+                Button("menu.breakpoint") { model.showBreakpointWindow = true }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+
                 Button("menu.diff") { model.showDiffWindow = true }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
 

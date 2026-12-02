@@ -58,6 +58,9 @@ public struct Flow: Identifiable, Codable, Sendable {
     /// Set when a Scripting rule edited or answered this exchange, naming the rule.
     /// Optional so session logs written before the tool existed still decode.
     public var scriptedBy: String?
+    /// Set when a Breakpoint rule paused this exchange, naming the rule.
+    /// Optional so session logs written before the tool existed still decode.
+    public var breakpointedBy: String?
     /// Frames exchanged after a `101 Switching Protocols` response. Nil on everything
     /// that is not a WebSocket flow; optional so session logs written before frame
     /// capture existed still decode.
@@ -95,6 +98,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         dnsSpoofedBy: String? = nil,
         dnsSpoofedTo: String? = nil,
         scriptedBy: String? = nil,
+        breakpointedBy: String? = nil,
         webSocketMessages: [WebSocketMessage]? = nil,
         isPinned: Bool = false,
         colorTag: Int? = nil,
@@ -122,6 +126,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         self.dnsSpoofedBy = dnsSpoofedBy
         self.dnsSpoofedTo = dnsSpoofedTo
         self.scriptedBy = scriptedBy
+        self.breakpointedBy = breakpointedBy
         self.webSocketMessages = webSocketMessages
         self.isPinned = isPinned
         self.colorTag = colorTag
@@ -168,6 +173,8 @@ public struct Flow: Identifiable, Codable, Sendable {
     public var isDNSSpoofed: Bool { dnsSpoofedBy != nil }
     /// True when a Scripting rule edited or answered this exchange.
     public var isScripted: Bool { scriptedBy != nil }
+    /// True when a Breakpoint rule paused this exchange.
+    public var isBreakpointed: Bool { breakpointedBy != nil }
 
     /// Approximate in-memory payload bytes for this flow (request body, response body, and WebSocket frames).
     public var payloadBytes: Int {

@@ -366,6 +366,41 @@ final class FlowRecorder: @unchecked Sendable {
         mutate { $0.scriptedBy = ruleName }
     }
 
+    /// Record that a Breakpoint rule paused this exchange.
+    func markBreakpointed(_ ruleName: String) {
+        mutate { $0.breakpointedBy = ruleName }
+    }
+
+    /// Replace the captured request after a request breakpoint edited it.
+    func replaceRequest(_ request: HTTPRequest) {
+        mutate { flow in
+            var req = request
+            if req.body.count > configuration.maxCapturedRequestBodyBytes {
+                req.body = req.body.prefix(configuration.maxCapturedRequestBodyBytes)
+                flow.requestBodyTruncated = true
+            } else {
+                flow.requestBodyTruncated = nil
+            }
+            flow.request = req
+        }
+    }
+
+    /// Record a response that answered a request paused at a Breakpoint rule.
+    func recordBreakpointedResponse(_ response: HTTPResponse, source: String) {
+        mutate { flow in
+            let completedAt = Date()
+            var resp = response
+            if resp.body.count > configuration.maxCapturedResponseBodyBytes {
+                resp.body = resp.body.prefix(configuration.maxCapturedResponseBodyBytes)
+                flow.responseBodyTruncated = true
+            }
+            flow.response = resp
+            flow.breakpointedBy = source
+            flow.timing.responseStarted = completedAt
+            flow.timing.end = completedAt
+        }
+    }
+
     /// Record a response that a Scripting rule produced instead of the network.
     func recordScripted(_ response: HTTPResponse, source: String) {
         mutate { flow in

@@ -110,6 +110,9 @@ struct FlowDetailView: View {
             Button("main.mapResponse") {
                 model.mapFlowToMapLocal(flow)
             }
+            Button("breakpoint.addForFlow") {
+                model.addBreakpointForFlow(flow)
+            }
             Divider()
             Button("main.copyURL") { Self.copyToPasteboard(flow.url) }
             Menu("main.export") {
@@ -158,6 +161,12 @@ struct FlowDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.purple)
                         .help(flow.scriptedBy ?? "")
+                }
+                if flow.isBreakpointed {
+                    Label("common.breakpoint", systemImage: "pause.circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .help(flow.breakpointedBy ?? "")
                 }
                 if flow.isStreamingResponse == true {
                     Label("inspector.streaming", systemImage: "dot.radiowaves.left.and.right")
@@ -320,6 +329,9 @@ struct FlowDetailView: View {
                 }
                 if let rule = flow.scriptedBy {
                     keyValueTable([("inspector.scriptedBy", rule)])
+                }
+                if let rule = flow.breakpointedBy {
+                    keyValueTable([("inspector.breakpointedBy", rule)])
                 }
                 headersSection("inspector.responseHeaders", response.headers)
                 bodySection(

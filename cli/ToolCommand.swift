@@ -1,4 +1,5 @@
 import Foundation
+import FlowKit
 import RuleKit
 import CertKit
 import SystemKit
@@ -97,6 +98,206 @@ enum ToolCommand {
             fileTool: "scripting", enabled: action == "on", arguments: arguments
         )
         note("scripting \(action == "on" ? "enabled" : "disabled")")
+    }
+
+    /// `proxymaxx-cli breakpoint on|off|list|get|resume|respond|abort`
+    static func breakpoint(_ arguments: Arguments) async throws {
+        guard let action = arguments.positional.first else {
+            throw CLIError("breakpoint needs an action (on|off|list|get|resume|respond|abort)")
+        }
+        let rest = arguments.after(action)
+        switch action {
+        case "on", "off":
+            try await RulesCommand.setToolSwitch(
+                fileTool: "breakpoint", enabled: action == "on", arguments: rest
+            )
+            note("breakpoint \(action == "on" ? "enabled" : "disabled")")
+        case "list":
+            let result = try deliverLiveBreakpoint(CommandIPC.Message(op: .breakpointList))
+            let pauses = result.breakpointPauses ?? []
+            RulesEnvelope.emit(
+                tool: "breakpoint",
+                action: "list",
+                data: ["paused": pauses.map(pauseObject)]
+            )
+        case "get":
+            guard let id = rest.positional.first, UUID(uuidString: id) != nil else {
+                RulesEnvelope.fail(tool: "breakpoint", action: "get", code: "invalid_input", message: "get needs a paused exchange id")
+            }
+            let result = try deliverLiveBreakpoint(CommandIPC.Message(op: .breakpointGet, targetID: id))
+            guard let pause = result.breakpointPause else {
+                RulesEnvelope.fail(tool: "breakpoint", action: "get", code: "not_found", message: "no paused exchange with id \(id)")
+            }
+            RulesEnvelope.emit(tool: "breakpoint", action: "get", data: pauseObject(pause))
+        case "resume":
+            guard let id = rest.positional.first, UUID(uuidString: id) != nil else {
+                RulesEnvelope.fail(tool: "breakpoint", action: "resume", code: "invalid_input", message: "resume needs a paused exchange id")
+            }
+            let current = try deliverLiveBreakpoint(CommandIPC.Message(op: .breakpointGet, targetID: id)).breakpointPause
+            guard let current else {
+                RulesEnvelope.fail(tool: "breakpoint", action: "resume", code: "not_found", message: "no paused exchange with id \(id)")
+            }
+            var editedRequest: HTTPRequest?
+            var editedResponse: HTTPResponse?
+            switch current.phase {
+            case .request:
+                if hasRequestEdits(rest) {
+                    editedRequest = try applyRequestEdits(rest, to: current.request)
+                }
+            case .response:
+                if hasResponseEdits(rest), let original = current.response {
+                    editedResponse = try applyResponseEdits(rest, to: original)
+                }
+            case .tunnel:
+                break
+            }
+            _ = try deliverLiveBreakpoint(
+                CommandIPC.Message(op: .breakpointResume, editedRequest: editedRequest, editedResponse: editedResponse, targetID: id)
+            )
+            RulesEnvelope.emit(tool: "breakpoint", action: "resume", data: ["id": id, "phase": current.phase.rawValue])
+        case "respond":
+            guard let id = rest.positional.first, UUID(uuidString: id) != nil else {
+                RulesEnvelope.fail(tool: "breakpoint", action: "respond", code: "invalid_input", message: "respond needs a paused exchange id")
+            }
+            let response = try applyResponseEdits(rest, to: HTTPResponse(statusCode: 200))
+            _ = try deliverLiveBreakpoint(
+                CommandIPC.Message(op: .breakpointRespond, editedResponse: response, targetID: id)
+            )
+            RulesEnvelope.emit(tool: "breakpoint", action: "respond", data: ["id": id, "status": response.statusCode])
+        case "abort":
+            guard let id = rest.positional.first, UUID(uuidString: id) != nil else {
+                RulesEnvelope.fail(tool: "breakpoint", action: "abort", code: "invalid_input", message: "abort needs a paused exchange id")
+            }
+            _ = try deliverLiveBreakpoint(CommandIPC.Message(op: .breakpointAbort, targetID: id))
+            RulesEnvelope.emit(tool: "breakpoint", action: "abort", data: ["id": id])
+        default:
+            throw CLIError("breakpoint has no '\(action)' action", hint: "on|off|list|get|resume|respond|abort")
+        }
+    }
+
+    private static func deliverLiveBreakpoint(_ message: CommandIPC.Message) throws -> CommandIPC.Result {
+        guard ProxyRegistry.read() != nil else {
+            throw CLIError("no proxy is running — start the app or `proxymaxx-cli serve` first")
+        }
+        guard let result = CommandIPC.request(message, timeout: 8) else {
+            throw CLIError("the running proxy did not respond within 8s")
+        }
+        guard result.ok else {
+            throw CLIError(result.error ?? "breakpoint command rejected")
+        }
+        return result
+    }
+
+    private static func hasRequestEdits(_ arguments: Arguments) -> Bool {
+        arguments.value("method") != nil
+            || arguments.value("url") != nil
+            || !arguments.allValues("H").isEmpty
+            || arguments.value("body") != nil
+            || arguments.value("body-file") != nil
+    }
+
+    private static func hasResponseEdits(_ arguments: Arguments) -> Bool {
+        arguments.value("status") != nil
+            || !arguments.allValues("H").isEmpty
+            || arguments.value("body") != nil
+            || arguments.value("body-file") != nil
+    }
+
+    private static func applyRequestEdits(_ arguments: Arguments, to original: HTTPRequest) throws -> HTTPRequest {
+        var req = original
+        if let method = arguments.value("method"), !method.isEmpty {
+            req.method = method.uppercased()
+        }
+        if let rawURL = arguments.value("url") {
+            guard let components = URLComponents(string: rawURL),
+                  let scheme = components.scheme?.lowercased(),
+                  let host = components.host, !host.isEmpty
+            else {
+                throw CLIError("--url must be a valid http:// or https:// URL")
+            }
+            req.scheme = scheme
+            req.host = host
+            req.port = components.port ?? (scheme == "https" ? 443 : 80)
+            var path = components.percentEncodedPath.isEmpty ? "/" : components.percentEncodedPath
+            if let query = components.percentEncodedQuery, !query.isEmpty {
+                path += "?\(query)"
+            }
+            req.path = path
+        }
+        for headerLine in arguments.allValues("H") {
+            guard let colon = headerLine.firstIndex(of: ":") else {
+                throw CLIError("-H must be 'Name: value'")
+            }
+            let name = String(headerLine[..<colon]).trimmingCharacters(in: .whitespaces)
+            let value = String(headerLine[headerLine.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            req.headers.set(name: name, value: value)
+        }
+        if let body = try readOptionalBody(arguments) {
+            req.body = body
+        }
+        return req
+    }
+
+    private static func applyResponseEdits(_ arguments: Arguments, to original: HTTPResponse) throws -> HTTPResponse {
+        var resp = original
+        if let rawStatus = arguments.value("status") {
+            guard let code = Int(rawStatus), (100...599).contains(code) else {
+                throw CLIError("--status must be between 100 and 599")
+            }
+            resp.statusCode = code
+        }
+        for headerLine in arguments.allValues("H") {
+            guard let colon = headerLine.firstIndex(of: ":") else {
+                throw CLIError("-H must be 'Name: value'")
+            }
+            let name = String(headerLine[..<colon]).trimmingCharacters(in: .whitespaces)
+            let value = String(headerLine[headerLine.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            resp.headers.set(name: name, value: value)
+        }
+        if let body = try readOptionalBody(arguments) {
+            resp.headers.remove(name: "Content-Encoding")
+            resp.body = body
+        }
+        return resp
+    }
+
+    private static func readOptionalBody(_ arguments: Arguments) throws -> Data? {
+        if let body = arguments.value("body") {
+            return Data(body.utf8)
+        }
+        if let path = arguments.value("body-file") {
+            let expanded = (path as NSString).expandingTildeInPath
+            guard let data = FileManager.default.contents(atPath: expanded) else {
+                throw CLIError("cannot read body file at \(expanded)")
+            }
+            return data
+        }
+        return nil
+    }
+
+    private static func pauseObject(_ pause: BreakpointPauseSnapshot) -> [String: Any] {
+        var object: [String: Any] = [
+            "id": pause.id.uuidString,
+            "rule_name": pause.ruleName,
+            "phase": pause.phase.rawValue,
+            "request": [
+                "method": pause.request.method,
+                "url": pause.request.urlString,
+                "headers": pause.request.headers.entries.map { ["name": $0.name, "value": $0.value] },
+                "body": String(data: pause.request.body, encoding: .utf8) ?? pause.request.body.base64EncodedString(),
+            ],
+        ]
+        if let flowID = pause.flowID {
+            object["flow_id"] = flowID.uuidString
+        }
+        if let response = pause.response {
+            object["response"] = [
+                "status": response.statusCode,
+                "headers": response.headers.entries.map { ["name": $0.name, "value": $0.value] },
+                "body": String(data: response.decodedBody, encoding: .utf8) ?? response.body.base64EncodedString(),
+            ]
+        }
+        return object
     }
 
     /// `proxymaxx-cli clear-session` — empty the app's captured flows. Over IPC when the app

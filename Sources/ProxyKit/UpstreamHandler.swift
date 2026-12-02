@@ -53,8 +53,12 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
     /// Applies the matched rule's response script to the whole response before it is
     /// written. Nil forwards every part as it arrives, which is the no-script path.
     private let transform: ((HTTPResponse) -> HTTPResponse)?
-    /// Held only when `transform` is set: a response script sees the whole exchange, so
-    /// the parts are buffered until `.end` and the edited response is written in one go.
+    /// When set with `breakOnResponse == true`, holds the whole response and pauses at
+    /// a breakpoint before delivering it to the client.
+    private let responseBreakpointRule: BreakpointRule?
+    private let requestForBreakpoint: HTTPRequest?
+    /// Held only when `holdsFullResponse` is true: a response script or response
+    /// breakpoint sees the whole exchange, so the parts are buffered until `.end`.
     private var heldHead: HTTPResponseHead?
     private var heldBody = Data()
 
@@ -65,7 +69,9 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
         clientKeepAlive: Bool,
         host: String,
         throttle: ThrottlingResolution? = nil,
-        transform: ((HTTPResponse) -> HTTPResponse)? = nil
+        transform: ((HTTPResponse) -> HTTPResponse)? = nil,
+        responseBreakpointRule: BreakpointRule? = nil,
+        requestForBreakpoint: HTTPRequest? = nil
     ) {
         self.clientChannel = clientChannel
         self.recorder = recorder
@@ -74,6 +80,12 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
         self.host = host
         self.throttle = throttle
         self.transform = transform
+        self.responseBreakpointRule = responseBreakpointRule
+        self.requestForBreakpoint = requestForBreakpoint
+    }
+
+    private var holdsFullResponse: Bool {
+        transform != nil || responseBreakpointRule?.breakOnResponse == true
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
@@ -89,7 +101,7 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
     /// WebSocket upgrade — which only becomes known at the response head — never pays for
     /// one.
     private var activePacer: ThrottlePacer? {
-        guard let throttle, !throttle.profile.isPassthrough, !isWebSocketUpgrade, transform == nil else {
+        guard let throttle, !throttle.profile.isPassthrough, !isWebSocketUpgrade, !holdsFullResponse else {
             return nil
         }
         if let pacer { return pacer }
@@ -132,10 +144,10 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
                 status: responseHead.status,
                 headers: responseHead.headers
             )
-            // A response script sees the whole exchange, so its head is held until the
-            // body has been collected. A streaming response is never held: buffering an
-            // endless body would hang the client.
-            if transform != nil, !isWebSocketUpgrade,
+            // A response script or response breakpoint sees the whole exchange, so its head
+            // is held until the body has been collected. A streaming response is never held:
+            // buffering an endless body would hang the client.
+            if holdsFullResponse, !isWebSocketUpgrade,
                !FlowRecorder.isStreamingResponse(headers: FlowKit.HTTPHeaders(nio: responseHead.headers)) {
                 heldHead = serverHead
                 return
@@ -164,11 +176,11 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
         case .end(let trailers):
             guard !finished else { return }
             finished = true
-            recorder.complete()
-            if let transform, let heldHead {
-                writeScriptedResponse(heldHead, transform: transform)
+            if holdsFullResponse, let heldHead {
+                finishHeldResponse(heldHead)
                 return
             }
+            recorder.complete()
             if let pacer = activePacer {
                 pace([.end(trailers)]) { [weak self] in
                     guard let self else { return }
@@ -181,33 +193,91 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
         }
     }
 
-    // MARK: - Scripting (response phase)
+    // MARK: - Scripting & Breakpoint (response phase)
 
-    /// Run the response script over the held exchange and write what the client gets.
-    ///
-    /// The capture records the scripted response, so the inspector shows what was actually
-    /// delivered. The message is framed here — any `Content-Length` or `Transfer-Encoding`
-    /// the origin sent describes bytes the script may have replaced.
-    private func writeScriptedResponse(
-        _ heldHead: HTTPResponseHead,
-        transform: (HTTPResponse) -> HTTPResponse
-    ) {
+    /// Finalize a held response: run any response script, then pause at any response
+    /// breakpoint before framing and writing what the client receives.
+    private func finishHeldResponse(_ heldHead: HTTPResponseHead) {
         let upstreamChannel = serverContext?.channel
-        let original = HTTPResponse(
+        var response = HTTPResponse(
             statusCode: Int(heldHead.status.code),
             httpVersion: heldHead.version.flowString,
             headers: FlowKit.HTTPHeaders(nio: heldHead.headers),
             body: heldBody
         )
-        let edited = transform(original)
-        recorder.replaceResponse(edited)
+        if let transform {
+            response = transform(response)
+        }
+        if let bpRule = responseBreakpointRule, bpRule.breakOnResponse, let engine {
+            upstreamChannel?.close(promise: nil)
+            recorder.markBreakpointed(bpRule.displayName)
+            let req = requestForBreakpoint ?? recorder.current.request
+            let clientChannel = self.clientChannel
+            let recorder = self.recorder
+            let clientKeepAlive = self.clientKeepAlive
+            let pauseID = engine.breakpoints.pauseResponse(
+                flowID: recorder.id,
+                ruleName: bpRule.displayName,
+                request: req,
+                response: response
+            ) { resolution in
+                clientChannel.eventLoop.execute {
+                    switch resolution {
+                    case .resumeResponse(let edited), .respond(let edited):
+                        recorder.replaceResponse(edited)
+                        recorder.complete()
+                        Self.writeHeldResponse(
+                            edited,
+                            to: clientChannel,
+                            clientKeepAlive: clientKeepAlive,
+                            upstreamChannel: nil
+                        )
+                    case .abort:
+                        recorder.fail("Aborted at breakpoint")
+                        Self.writeAbortError(to: clientChannel)
+                    default:
+                        recorder.replaceResponse(response)
+                        recorder.complete()
+                        Self.writeHeldResponse(
+                            response,
+                            to: clientChannel,
+                            clientKeepAlive: clientKeepAlive,
+                            upstreamChannel: nil
+                        )
+                    }
+                }
+            }
+            clientChannel.closeFuture.whenComplete { [weak engine] _ in
+                engine?.breakpoints.cancel(id: pauseID)
+            }
+            return
+        }
+        recorder.replaceResponse(response)
+        recorder.complete()
+        Self.writeHeldResponse(
+            response,
+            to: clientChannel,
+            clientKeepAlive: clientKeepAlive,
+            upstreamChannel: upstreamChannel
+        )
+    }
+
+    private static func writeHeldResponse(
+        _ edited: HTTPResponse,
+        to clientChannel: Channel,
+        clientKeepAlive: Bool,
+        upstreamChannel: Channel?
+    ) {
         let head = HTTPResponseHead(
             version: .http1_1,
             status: HTTPResponseStatus(statusCode: edited.statusCode),
-            headers: Self.headers(for: edited)
+            headers: headers(for: edited)
         )
         clientChannel.write(NIOAny(HTTPServerResponsePart.head(head)), promise: nil)
-        if !edited.body.isEmpty {
+        let forbidsBody = edited.statusCode == 204
+            || edited.statusCode == 304
+            || (100..<200).contains(edited.statusCode)
+        if !edited.body.isEmpty, !forbidsBody {
             var buffer = clientChannel.allocator.buffer(capacity: edited.body.count)
             buffer.writeBytes(edited.body)
             clientChannel.write(NIOAny(HTTPServerResponsePart.body(.byteBuffer(buffer))), promise: nil)
@@ -215,13 +285,30 @@ final class UpstreamHandler: ChannelInboundHandler, RemovableChannelHandler {
         clientChannel.writeAndFlush(NIOAny(HTTPServerResponsePart.end(nil))).whenComplete { result in
             if case .failure = result {
                 upstreamChannel?.close(promise: nil)
-                self.clientChannel.close(promise: nil)
+                clientChannel.close(promise: nil)
                 return
             }
             upstreamChannel?.close(promise: nil)
-            if !self.clientKeepAlive {
-                self.clientChannel.close(promise: nil)
+            if !clientKeepAlive {
+                clientChannel.close(promise: nil)
             }
+        }
+    }
+
+    private static func writeAbortError(to clientChannel: Channel) {
+        let message = "Aborted at breakpoint"
+        let bytes = Array(message.utf8)
+        var headers = NIOHTTP1.HTTPHeaders()
+        headers.add(name: "Content-Type", value: "text/plain; charset=utf-8")
+        headers.add(name: "Connection", value: "close")
+        headers.add(name: "Content-Length", value: "\(bytes.count)")
+        let head = HTTPResponseHead(version: .http1_1, status: .badGateway, headers: headers)
+        var buffer = clientChannel.allocator.buffer(capacity: bytes.count)
+        buffer.writeBytes(bytes)
+        clientChannel.write(NIOAny(HTTPServerResponsePart.head(head)), promise: nil)
+        clientChannel.write(NIOAny(HTTPServerResponsePart.body(.byteBuffer(buffer))), promise: nil)
+        clientChannel.writeAndFlush(NIOAny(HTTPServerResponsePart.end(nil))).whenComplete { _ in
+            clientChannel.close(promise: nil)
         }
     }
 

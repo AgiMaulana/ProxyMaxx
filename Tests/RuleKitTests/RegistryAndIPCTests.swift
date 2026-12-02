@@ -180,7 +180,32 @@ final class CommandIPCTests: XCTestCase {
         XCTAssertNil(message.enabled)
     }
 
+    func testBreakpointPauseAndRuleRoundTrip() throws {
+        try publishFakeOwner()
+        let rule = BreakpointRule(name: "bp", url: "api.example.test/*", breakOnRequest: true, breakOnResponse: false)
+        let req = HTTPRequest(method: "POST", scheme: "https", host: "api.example.test", port: 443, path: "/v1/login")
+        let pause = BreakpointPauseSnapshot(
+            id: UUID(),
+            flowID: UUID(),
+            ruleName: "bp",
+            phase: .request,
+            request: req
+        )
 
+        let msg = CommandIPC.Message(op: .breakpointResume, breakpointRule: rule, editedRequest: req, targetID: pause.id.uuidString)
+        let encodedMsg = try ProxyRegistry.encoder.encode(msg)
+        let decodedMsg = try ProxyRegistry.decoder.decode(CommandIPC.Message.self, from: encodedMsg)
+        XCTAssertEqual(decodedMsg.op, .breakpointResume)
+        XCTAssertEqual(decodedMsg.breakpointRule, rule)
+        XCTAssertEqual(decodedMsg.editedRequest, req)
+
+        let res = CommandIPC.Result(id: msg.id, ok: true, breakpointRules: [rule], isBreakpointEnabled: true, breakpointPauses: [pause])
+        let encodedRes = try ProxyRegistry.encoder.encode(res)
+        let decodedRes = try ProxyRegistry.decoder.decode(CommandIPC.Result.self, from: encodedRes)
+        XCTAssertEqual(decodedRes.breakpointRules, [rule])
+        XCTAssertEqual(decodedRes.isBreakpointEnabled, true)
+        XCTAssertEqual(decodedRes.breakpointPauses, [pause])
+    }
 }
 
 /// Contract tests for the shared flow spool: the hand-off buffer that lets the window
