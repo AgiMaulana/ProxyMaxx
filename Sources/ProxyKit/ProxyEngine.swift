@@ -537,6 +537,11 @@ public final class ProxyEngine: @unchecked Sendable {
     ///
     /// `offerHTTP2` is honored only when `useTLS` is set; it offers `h2, http/1.1` so the
     /// origin's negotiated choice can be read back and mirrored onto the client leg.
+    ///
+    /// With `configuration.upstreamSOCKS` set, the TCP connection goes to the hop instead
+    /// of the origin, the SOCKS5 handshake runs first, and only then are TLS and the
+    /// caller's handlers installed — a TLS handler put in earlier would emit its
+    /// ClientHello into the hop's greeting.
     func connectUpstream(
         host: String,
         port: Int,
@@ -545,27 +550,76 @@ public final class ProxyEngine: @unchecked Sendable {
         offerHTTP2: Bool = false,
         initializer: @escaping (Channel) -> EventLoopFuture<Void>
     ) -> EventLoopFuture<Channel> {
-        let clientContext = useTLS && offerHTTP2 ? h2ClientTLSContext : clientTLSContext
+        let install: (Channel) -> EventLoopFuture<Void> = { channel in
+            self.installUpstream(
+                channel,
+                useTLS: useTLS,
+                offerHTTP2: offerHTTP2,
+                serverHostname: serverHostname,
+                initializer: initializer
+            )
+        }
         let bootstrap = ClientBootstrap(group: group)
             .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .connectTimeout(.seconds(Int64(configuration.connectTimeoutSeconds)))
-            .channelInitializer { channel in
-                let tlsFuture: EventLoopFuture<Void>
-                if useTLS {
-                    do {
-                        // SNI must be omitted for IP literals; NIOSSL rejects them outright.
-                        let sni = Self.isIPAddress(serverHostname) ? nil : serverHostname
-                        let handler = try NIOSSLClientHandler(context: clientContext, serverHostname: sni)
-                        tlsFuture = channel.pipeline.addHandler(handler, position: .first)
-                    } catch {
-                        return channel.eventLoop.makeFailedFuture(error)
+
+        guard let proxy = configuration.upstreamSOCKS else {
+            return bootstrap
+                .channelInitializer(install)
+                .connect(host: host, port: port)
+        }
+
+        let promise = group.next().makePromise(of: Channel.self)
+        let handshake = SOCKS5ClientHandler(
+            targetHost: host,
+            targetPort: port,
+            timeoutSeconds: configuration.connectTimeoutSeconds
+        ) { channel in
+            install(channel).map { promise.succeed(channel) }
+        }
+        bootstrap
+            .channelInitializer { channel in channel.pipeline.addHandler(handshake) }
+            .connect(host: proxy.host, port: proxy.port)
+            .whenComplete { result in
+                switch result {
+                case .success(let channel):
+                    // A hop that closes (or trips its own deadline) before the reply never
+                    // reaches `install`, so the dial has to fail here or hang forever.
+                    channel.closeFuture.whenComplete { _ in
+                        promise.fail(ProxyKitError.upstreamConnect(
+                            "SOCKS5 hop \(proxy.description) closed before the tunnel to \(host):\(port) was up"
+                        ))
                     }
-                } else {
-                    tlsFuture = channel.eventLoop.makeSucceededVoidFuture()
+                case .failure(let error):
+                    promise.fail(error)
                 }
-                return tlsFuture.flatMap { initializer(channel) }
             }
-        return bootstrap.connect(host: host, port: port)
+        return promise.futureResult
+    }
+
+    /// The TLS handler, when asked for, and then whatever the caller adds.
+    private func installUpstream(
+        _ channel: Channel,
+        useTLS: Bool,
+        offerHTTP2: Bool,
+        serverHostname: String,
+        initializer: @escaping (Channel) -> EventLoopFuture<Void>
+    ) -> EventLoopFuture<Void> {
+        let tlsFuture: EventLoopFuture<Void>
+        if useTLS {
+            do {
+                let context = offerHTTP2 ? h2ClientTLSContext : clientTLSContext
+                // SNI must be omitted for IP literals; NIOSSL rejects them outright.
+                let sni = Self.isIPAddress(serverHostname) ? nil : serverHostname
+                let handler = try NIOSSLClientHandler(context: context, serverHostname: sni)
+                tlsFuture = channel.pipeline.addHandler(handler, position: .first)
+            } catch {
+                return channel.eventLoop.makeFailedFuture(error)
+            }
+        } else {
+            tlsFuture = channel.eventLoop.makeSucceededVoidFuture()
+        }
+        return tlsFuture.flatMap { initializer(channel) }
     }
 
     /// The dial the decoded-tunnel capture uses to give one remapped stream its own

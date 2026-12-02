@@ -16,6 +16,11 @@ public struct ProxyConfiguration: Sendable {
     /// typically accept invalid upstream certificates; TLS to the client is
     /// always performed with a locally-trusted leaf.
     public var verifyUpstreamCertificates: Bool
+    /// Tunnel every upstream dial through this SOCKS5 hop, or nil to dial origins directly.
+    ///
+    /// The hop resolves the destination name, so no DNS lookup of the target happens on
+    /// this machine. TLS still runs end to end with the origin: the hop only carries bytes.
+    public var upstreamSOCKS: UpstreamSOCKS5?
     /// Requests with bodies larger than this are rejected.
     public var maxRequestBodyBytes: Int
     /// Maximum body bytes captured for a request before truncating capture.
@@ -54,6 +59,7 @@ public struct ProxyConfiguration: Sendable {
         port: Int = 9090,
         socksPort: Int? = 8989,
         verifyUpstreamCertificates: Bool = false,
+        upstreamSOCKS: UpstreamSOCKS5? = nil,
         maxRequestBodyBytes: Int = 64 * 1024 * 1024,
         maxCapturedRequestBodyBytes: Int = 8 * 1024 * 1024,
         maxCapturedResponseBodyBytes: Int = 8 * 1024 * 1024,
@@ -68,6 +74,7 @@ public struct ProxyConfiguration: Sendable {
         self.port = port
         self.socksPort = socksPort
         self.verifyUpstreamCertificates = verifyUpstreamCertificates
+        self.upstreamSOCKS = upstreamSOCKS
         self.maxRequestBodyBytes = maxRequestBodyBytes
         self.maxCapturedRequestBodyBytes = maxCapturedRequestBodyBytes
         self.maxCapturedResponseBodyBytes = maxCapturedResponseBodyBytes

@@ -339,6 +339,20 @@ both in full.
   </tr>
   </table>
 
+### Upstream SOCKS5
+
+Send every origin connection through another SOCKS5 proxy — a corporate egress, a test
+double, or a second ProxyMaxx — while this proxy still terminates TLS and captures flows.
+
+- Dial-only: the hop carries raw bytes, so TLS still runs end to end and the flow is
+  captured exactly as if the origin were local.
+- The hop resolves the destination name, so no DNS lookup of the target leaves this Mac.
+- Applies to every dial the engine makes: HTTP/1.1 forwarding, the HTTP/2 client leg,
+  h2c tunnels, the ALPN probe, and a Map Remote remap.
+- Set it in **Settings → Proxy → Upstream SOCKS5**, or headless with
+  `proxymaxx-cli serve --upstream-socks 10.0.0.5:1080`. A port in use is reported, and a
+  hop that refuses fails the request with a 502 rather than hanging it.
+
 ### Automation
 
 - A headless **CLI** that drives the same engine and rules, for scripts and AI agents. See

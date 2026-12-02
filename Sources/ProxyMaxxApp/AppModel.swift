@@ -34,6 +34,27 @@ final class AppModel: ObservableObject {
     }
     /// The port SOCKS5 actually bound, which differs if the requested one was already taken.
     @Published private(set) var boundSocksPort: Int?
+    /// An upstream SOCKS5 hop every origin dial is tunnelled through. Empty host means
+    /// dial origins directly. The engine is built with the value at start.
+    @Published var upstreamSOCKSHost: String = "" {
+        didSet {
+            guard upstreamSOCKSHost != oldValue else { return }
+            UserDefaults.standard.set(upstreamSOCKSHost, forKey: Self.upstreamSOCKSDefaultsKey)
+        }
+    }
+    @Published var upstreamSOCKSPort: Int = 1080 {
+        didSet {
+            guard upstreamSOCKSPort != oldValue else { return }
+            UserDefaults.standard.set(upstreamSOCKSPort, forKey: Self.upstreamSOCKSPortDefaultsKey)
+        }
+    }
+
+    /// The hop the engine should use, or nil when the host field is empty.
+    var upstreamSOCKS: UpstreamSOCKS5? {
+        let host = upstreamSOCKSHost.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, (1...65535).contains(upstreamSOCKSPort) else { return nil }
+        return UpstreamSOCKS5(host: host, port: upstreamSOCKSPort)
+    }
     @Published private(set) var systemProxyEnabled = false
     @Published private(set) var certificateInstalled = false
     /// The Certificate sheet is a property of the model, not of one window's `@State`, so
@@ -442,6 +463,8 @@ final class AppModel: ObservableObject {
     private nonisolated(unsafe) var systemProxyEnabledByApp = false
     private static let portDefaultsKey = "ProxyMaxxPort"
     private static let socksPortDefaultsKey = "ProxyMaxxSocksPort"
+    private static let upstreamSOCKSDefaultsKey = "ProxyMaxxUpstreamSOCKSHost"
+    private static let upstreamSOCKSPortDefaultsKey = "ProxyMaxxUpstreamSOCKSPort"
     private static let touchIDDefaultsKey = "ProxyMaxxUseTouchID"
     private static let http2DecodingDefaultsKey = "ProxyMaxxHTTP2DecodingEnabled"
     private static let http2ClientLegDefaultsKey = "ProxyMaxxHTTP2ClientLegEnabled"
@@ -471,6 +494,13 @@ final class AppModel: ObservableObject {
         let storedSocks = UserDefaults.standard.integer(forKey: Self.socksPortDefaultsKey)
         if (1...65535).contains(storedSocks) {
             socksPort = storedSocks
+        }
+        if let storedUpstreamHost = UserDefaults.standard.string(forKey: Self.upstreamSOCKSDefaultsKey) {
+            upstreamSOCKSHost = storedUpstreamHost
+        }
+        let storedUpstreamPort = UserDefaults.standard.integer(forKey: Self.upstreamSOCKSPortDefaultsKey)
+        if (1...65535).contains(storedUpstreamPort) {
+            upstreamSOCKSPort = storedUpstreamPort
         }
         if let storedMagisk = UserDefaults.standard.object(forKey: Self.androidMagiskDefaultsKey) as? Bool {
             androidEnableMagisk = storedMagisk
@@ -669,6 +699,7 @@ final class AppModel: ObservableObject {
                     host: "127.0.0.1",
                     port: port,
                     socksPort: socksPort,
+                    upstreamSOCKS: upstreamSOCKS,
                     http2DecodingEnabled: http2DecodingEnabled,
                     http2ClientLegEnabled: http2ClientLegEnabled
                 ),

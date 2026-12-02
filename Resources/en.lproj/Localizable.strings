@@ -334,6 +334,10 @@
 "settings.httpPortHelp" = "The port browsers and the system proxy connect to. Takes effect on the next start.";
 "settings.socksPort" = "SOCKS5 port";
 "settings.socksPortHelp" = "The port the Android tunnel and SOCKS5 clients use. Takes effect on the next start.";
+"settings.upstreamSOCKS" = "Upstream SOCKS5";
+"settings.upstreamSOCKSPlaceholder" = "host, e.g. 127.0.0.1";
+"settings.upstreamSOCKSPort" = "Port";
+"settings.upstreamSOCKSHelp" = "Send every origin connection through another SOCKS5 proxy. Leaving the host empty dials origins directly. The hop resolves names, so no DNS leaves this machine; TLS still runs end to end. Takes effect on the next start.";
 "settings.http2Decoding" = "Decode HTTP/2 streams";
 "settings.http2DecodingHelp" = "Show intercepted HTTP/2 connections as one request per stream, with bodies and trailers. Turning it off relays h2 tunnels as opaque bytes. Takes effect on the next start.";
 "settings.http2ClientLeg" = "Accept HTTP/2 from clients directly";
