@@ -404,8 +404,36 @@ Fields: `--name --match contains|wildcard|regex|exact --enabled`, plus `--to ADD
 is the request's own. A positional host names the pattern. The flow a spoof produces keeps
 the client's URL and carries `dnsSpoofed: true`, `dnsSpoofedBy` and `dnsSpoofedTo`.
 
-### Allow and Block lists
+### Network Throttling
 
+`rules throttling` slows matched traffic to a simulated link — a download rate, an upload
+rate and a latency. It takes the same verbs as `rules map-local` and writes the same
+`rules.json`. Throttling shapes how fast a forwarded exchange moves; it never decides
+whether the request is sent, so Map Local, Map Remote and the Allow/Block lists still
+apply. The shipped CLI's `network-condition` name reaches the same tool.
+
+```sh
+# A CDN pushed through a slow 3G link.
+proxymaxx-cli rules throttling create 'cdn.example.com/*' --download-kbps 400 --upload-kbps 400 --latency 2000
+
+# Slow uploads only, on every request to one host.
+proxymaxx-cli rules throttling create 'uploads.example.com/*' --upload-kbps 200 --name slow-uploads
+
+proxymaxx-cli rules throttling list [--enabled true|false]
+proxymaxx-cli rules throttling update <id> --download-kbps 2000 --latency 150
+proxymaxx-cli rules throttling delete <id>
+proxymaxx-cli rules throttling disable          # the whole tool
+proxymaxx-cli throttling off                    # the master switch, as its own command
+```
+
+Fields: `--download-kbps --upload-kbps` (empty or 0 = no limit for that direction),
+`--latency` (milliseconds added before the first byte), plus the shared `--name --method
+--match contains|wildcard|regex|exact --include-subpaths --enabled` and `--input PATH|-`.
+The JSON form (`list`, `get`) reports rates as bytes per second
+(`download_bytes_per_second`, `upload_bytes_per_second`, `latency_ms`) beside a
+human-readable `summary`.
+
+### Allow and Block lists
 `rules block-list` and `rules allow-list` take the same verbs as `rules map-local` and
 write the same `rules.json`, so a `serve` watcher reloads them live. A block match is
 refused with the rule's status and body instead of being forwarded; an allow match is

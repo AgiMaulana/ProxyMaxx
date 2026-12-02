@@ -50,6 +50,9 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         var body = Data()
         /// The remapped stream's upstream channel, closed when the stream ends.
         var upstream: Channel?
+        /// The Network Throttling profile that matched this stream, applied by its
+        /// upstream relay. Only meaningful on a remapped stream.
+        var throttle: ThrottlingResolution?
     }
 
     private let lock = NSLock()
@@ -80,6 +83,12 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     private let connectionID: Int?
     private let resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)?
     private let onDiagnostic: ((String) -> Void)?
+    /// Resolves the Network Throttling profile for a stream's request. Only the remapped
+    /// path can act on it here: those streams relay through an h1 upstream, where their
+    /// bytes can be paced. A plain tunnel stream is relayed frame-for-frame between two h2
+    /// legs with no byte-level seam to pace, so it is left unpaced (a documented gap, see
+    /// the Network Throttling section of the README).
+    private let throttle: ((HTTPRequest) -> ThrottlingResolution?)?
     private let onEmit: (Flow) -> Void
     /// Dials the remapped stream's own upstream. Supplied by the engine, because the
     /// capture has no event-loop group of its own. Nil disables Map Remote on this
@@ -117,6 +126,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         connectionID: Int? = nil,
         isIntercepted: Bool = true,
         resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)? = nil,
+        throttle: ((HTTPRequest) -> ThrottlingResolution?)? = nil,
         dialUpstream: ((
             _ target: ResolvedTarget,
             _ initializer: @escaping (Channel) -> EventLoopFuture<Void>
@@ -131,6 +141,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         self.connectionID = connectionID
         self.isIntercepted = isIntercepted
         self.resolution = resolution
+        self.throttle = throttle
         self.dialUpstream = dialUpstream
         self.onDiagnostic = onDiagnostic
         self.onEmit = onEmit
@@ -325,6 +336,9 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                 onEmit: onEmit
             )
             var stream = Stream(recorder: recorder)
+            // Throttling is resolved beside the verdict, so a locally served or blocked
+            // stream is never paced and a remapped one carries its profile to its relay.
+            stream.throttle = throttle?(request)
             if let verdict = resolution?(request) {
                 switch verdict {
                 case .served(let resolution):
@@ -581,6 +595,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         let keepsOriginalHost = stream.keepsOriginalHost
         let recorder = stream.recorder
         let request = recorder.current.request
+        let throttle = stream.throttle
         let clientChannel = self.clientChannel
         streams[streamID] = stream
         lock.unlock()
@@ -615,6 +630,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                         recorder: recorder,
                         engine: nil,
                         host: target.host,
+                        throttle: throttle,
                         onEnded: { [weak self] in
                             clientChannel.eventLoop.execute { self?.retireRemapped(streamID) }
                         }

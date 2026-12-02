@@ -351,6 +351,11 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             onEmit: { flow in engine.emitFlow(flow) }
         )
 
+        // Throttling is orthogonal to the verdict chain below: a matched rule shapes how
+        // fast the forwarded exchange moves, not whether it is forwarded. Resolved here so
+        // a rule added mid-connection takes effect on the next request.
+        let throttle = engine.throttleResolution(for: request)
+
         // A rule answers before we ever dial upstream. A rule whose content cannot be read
         // is reported and then ignored, so the request falls through to the remote server,
         // which is the behaviour ProxyMaxx documents for a missing directory.
@@ -417,7 +422,8 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 recorder: recorder,
                 engine: engine,
                 clientKeepAlive: head.isKeepAlive,
-                host: dialTarget.host
+                host: dialTarget.host,
+                throttle: throttle
             )
             return upstreamChannel.pipeline.addHandler(HTTPRequestEncoder(), name: ProxyEngine.HandlerName.upstreamEncoder)
                 // `.forwardBytes` is what makes a WebSocket work: after a `101` the
@@ -430,6 +436,18 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 }
                 .flatMap { upstreamChannel.pipeline.addHandler(upstream, name: ProxyEngine.HandlerName.upstream) }
         }.flatMap { upstreamChannel -> EventLoopFuture<Void> in
+            // A throttled upload is paced chunk by chunk; an unthrottled one goes in one
+            // write, which is what every request did before Network Throttling existed.
+            if let profile = throttle?.profile, !profile.isPassthrough {
+                var buffer = upstreamChannel.allocator.buffer(capacity: body.count)
+                buffer.writeBytes(body)
+                return RequestBodyPacer.write(
+                    head: upstreamHead,
+                    body: buffer,
+                    profile: profile,
+                    to: upstreamChannel
+                )
+            }
             upstreamChannel.write(NIOAny(HTTPClientRequestPart.head(upstreamHead)), promise: nil)
             if body.isEmpty {
                 return upstreamChannel.writeAndFlush(NIOAny(HTTPClientRequestPart.end(nil)))

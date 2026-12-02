@@ -165,6 +165,34 @@ public final class ProxyEngine: @unchecked Sendable {
         }
     }
 
+    private let throttlingLock = NSLock()
+    private var _throttlingRules: [ThrottlingRule] = []
+
+    /// The Network Throttling rules to apply, in evaluation order. An empty list disables
+    /// the tool. Safe to mutate from any thread.
+    ///
+    /// Throttling is not a verdict: it shapes how fast a forwarded exchange moves and
+    /// never decides whether it happens, so it is read here rather than in `resolution`.
+    public var throttlingRules: [ThrottlingRule] {
+        get {
+            throttlingLock.lock(); defer { throttlingLock.unlock() }
+            return _throttlingRules
+        }
+        set {
+            throttlingLock.lock()
+            _throttlingRules = newValue
+            throttlingLock.unlock()
+        }
+    }
+
+    /// The profile a request should be paced with, or nil for full speed.
+    ///
+    /// Called once per request, before the dial, so a rule change mid-connection still
+    /// takes effect on the next request rather than the current one.
+    public func throttleResolution(for request: HTTPRequest) -> ThrottlingResolution? {
+        ThrottlingResponder.resolve(request: request, rules: throttlingRules)
+    }
+
     /// One rule's answer for a request that must not be forwarded as-is.
     ///
     /// `MapLocalOutcome` stays as it is — it is public and well tested — so this wraps it
@@ -1157,6 +1185,10 @@ public final class ProxyEngine: @unchecked Sendable {
                 guard let self else { return nil }
                 return self.resolution(for: request)
             },
+            throttle: { [weak self] request in
+                guard let self else { return nil }
+                return self.throttleResolution(for: request)
+            },
             dialUpstream: Self.remapDialer(engine: self),
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
             onEmit: { [weak self] flow in self?.emitFlow(flow) }
@@ -1619,6 +1651,10 @@ public final class ProxyEngine: @unchecked Sendable {
             resolution: { [weak self] request in
                 guard let self else { return nil }
                 return self.resolution(for: request)
+            },
+            throttle: { [weak self] request in
+                guard let self else { return nil }
+                return self.throttleResolution(for: request)
             },
             dialUpstream: Self.remapDialer(engine: self),
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },

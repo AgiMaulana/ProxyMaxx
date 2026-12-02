@@ -75,6 +75,18 @@ enum ToolCommand {
         note("dns spoofing \(action == "on" ? "enabled" : "disabled")")
     }
 
+    /// `proxymaxx-cli throttling on|off` — the Network Throttling master switch. The rules
+    /// themselves live in `rules throttling`, like every other tool.
+    static func throttling(_ arguments: Arguments) async throws {
+        guard let action = arguments.positional.first, action == "on" || action == "off" else {
+            throw CLIError("throttling needs on or off", hint: "list the rules with `rules throttling list`")
+        }
+        try await RulesCommand.setToolSwitch(
+            fileTool: "throttling", enabled: action == "on", arguments: arguments
+        )
+        note("network throttling \(action == "on" ? "enabled" : "disabled")")
+    }
+
     /// `proxymaxx-cli clear-session` — empty the app's captured flows. Over IPC when the app
     /// owns the engine; a headless `serve` keeps no session, so there is nothing to clear.
     static func clearSession() async throws {

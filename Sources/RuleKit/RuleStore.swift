@@ -38,6 +38,11 @@ public final class RuleStore: ObservableObject {
     @Published public var dnsRules: [DnsRule] = []
     @Published public var isDnsSpoofingEnabled: Bool = true
 
+    /// Network Throttling rules, in the order they are evaluated. A match paces the
+    /// exchange through the rule's profile.
+    @Published public var throttlingRules: [ThrottlingRule] = []
+    @Published public var isThrottlingEnabled: Bool = true
+
     public let bundleStorageDirectory: URL
 
     /// Where the rules are saved on disk; `nil` keeps the store in memory only, which is
@@ -112,6 +117,8 @@ public final class RuleStore: ObservableObject {
         inletRules = state.inletRules
         isDnsSpoofingEnabled = state.isDnsSpoofingEnabled
         dnsRules = state.dnsRules
+        isThrottlingEnabled = state.isThrottlingEnabled
+        throttlingRules = state.throttlingRules
     }
 
     private func save() {
@@ -160,7 +167,9 @@ public final class RuleStore: ObservableObject {
             isInletEnabled: isInletEnabled,
             inletRules: inletRules,
             isDnsSpoofingEnabled: isDnsSpoofingEnabled,
-            dnsRules: dnsRules
+            dnsRules: dnsRules,
+            isThrottlingEnabled: isThrottlingEnabled,
+            throttlingRules: throttlingRules
         )
     }
 
@@ -432,6 +441,60 @@ public final class RuleStore: ObservableObject {
         let target = index + offset
         guard dnsRules.indices.contains(target) else { return }
         dnsRules.swapAt(index, target)
+    }
+
+    // MARK: - Network Throttling
+
+    /// The rules the proxy should apply right now, in evaluation order.
+    public var effectiveThrottlingRules: [ThrottlingRule] {
+        isThrottlingEnabled ? throttlingRules : []
+    }
+
+    public func addThrottlingRule(_ rule: ThrottlingRule) {
+        throttlingRules.append(rule)
+    }
+
+    public func updateThrottlingRule(_ rule: ThrottlingRule) {
+        guard let index = throttlingRules.firstIndex(where: { $0.id == rule.id }) else { return }
+        throttlingRules[index] = rule
+    }
+
+    public func removeThrottlingRules(ids: Set<UUID>) {
+        throttlingRules.removeAll { ids.contains($0.id) }
+    }
+
+    public func clearThrottlingRules() {
+        throttlingRules.removeAll()
+    }
+
+    public func setThrottlingRule(id: UUID, enabled: Bool) {
+        guard let index = throttlingRules.firstIndex(where: { $0.id == id }) else { return }
+        throttlingRules[index].isEnabled = enabled
+    }
+
+    public func duplicateThrottlingRule(id: UUID) {
+        guard let index = throttlingRules.firstIndex(where: { $0.id == id }) else { return }
+        var copy = throttlingRules[index]
+        copy.id = UUID()
+        copy.name = copy.name.isEmpty ? "" : "\(copy.name) copy"
+        throttlingRules.insert(copy, at: index + 1)
+    }
+
+    /// Reorder the list, since rule order decides which rule wins.
+    public func moveThrottlingRules(from offsets: IndexSet, to destination: Int) {
+        let moved = offsets.sorted().map { throttlingRules[$0] }
+        var remaining = throttlingRules
+        for index in offsets.sorted(by: >) { remaining.remove(at: index) }
+        let insertAt = max(0, min(destination - offsets.filter { $0 < destination }.count, remaining.count))
+        remaining.insert(contentsOf: moved, at: insertAt)
+        throttlingRules = remaining
+    }
+
+    public func moveThrottlingRule(id: UUID, by offset: Int) {
+        guard let index = throttlingRules.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard throttlingRules.indices.contains(target) else { return }
+        throttlingRules.swapAt(index, target)
     }
 
     // MARK: - Protobuf

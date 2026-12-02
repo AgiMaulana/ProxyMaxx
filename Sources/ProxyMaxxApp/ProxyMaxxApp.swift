@@ -82,6 +82,9 @@ struct ProxyMaxxApp: App {
                 Button("menu.dnsSpoofing") { model.showDnsWindow = true }
                     .keyboardShortcut("y", modifiers: [.command, .shift])
 
+                Button("menu.networkThrottling") { model.showThrottlingWindow = true }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+
                 Button("menu.diff") { model.showDiffWindow = true }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
 
