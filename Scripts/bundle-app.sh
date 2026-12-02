@@ -44,8 +44,11 @@ echo "==> Building ($CONFIGURATION)"
 # matches the binary's UUID, and SwiftPM's release configuration passes no `-g`, so the
 # optimized binary would otherwise have no debug info and no dSYM at all. `-g` costs only
 # build size, never runtime, and the human-readable part of crash reports depends on it.
-swift build -c "$CONFIGURATION" -Xswiftc -g "${MACOS_SDK_LINK_FLAGS[@]}"
-BIN_PATH="$(swift build -c "$CONFIGURATION" --show-bin-path)"
+#
+# A fat build gets no dSYM from SwiftPM (it only writes one for single-arch builds), so the
+# `dsymutil` pass below produces them from the linked binary instead.
+swift build -c "$CONFIGURATION" -Xswiftc -g "${MACOS_ARCH_FLAGS[@]}" "${MACOS_SDK_LINK_FLAGS[@]}"
+BIN_PATH="$(swift build -c "$CONFIGURATION" "${MACOS_ARCH_FLAGS[@]}" --show-bin-path)"
 
 # Companions are generated, never checked in. Staging them here rather than trusting a
 # leftover file in Resources/ is what keeps the bundle honest: a stale CLI or extension
@@ -174,12 +177,16 @@ codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "    (ad-hoc sig
 # The dSYMs are build products, not bundle contents: they must stay out of the .app (and out
 # of the DMG) but travel with the build so the release job can upload them to Sentry. They
 # live beside the bundle in `dist/dSYMs`, keyed by the same UUID the binary records.
+#
+# SwiftPM writes a dSYM only for single-arch builds, so a fat build gets them here from the
+# linked binaries, which is why `-g` above matters: dsymutil has no DWARF to copy otherwise.
 echo "==> Collecting dSYMs"
 rm -rf "$ROOT/dist/dSYMs"
 mkdir -p "$ROOT/dist/dSYMs"
-while IFS= read -r dsym; do
-    ditto "$dsym" "$ROOT/dist/dSYMs/$(basename "$dsym")"
-done < <(find "$BIN_PATH" -maxdepth 1 -name "*.dSYM")
+for elf in ProxyMaxxApp proxymaxx-cli proxymaxx-browser-host; do
+    [[ -f "$BIN_PATH/$elf" ]] || continue
+    dsymutil "$BIN_PATH/$elf" -o "$ROOT/dist/dSYMs/$elf.dSYM"
+done
 if [[ "$CONFIGURATION" == "release" && -z "$(ls -A "$ROOT/dist/dSYMs")" ]]; then
     echo "❌ The release build produced no dSYMs, so Sentry could not symbolicate its crashes." >&2
     exit 1
@@ -220,25 +227,41 @@ check_present "Contents/Resources/Android/install_certificate_android_emulator.s
 check_present "Contents/Resources/AppIcon.icns"
 check_present "Contents/Resources/en.lproj/Localizable.strings"
 
+# Every shipped binary must run on an Intel Mac as well as Apple silicon, so both slices
+# have to be present. A thin binary would install fine and fail to launch on half the fleet.
+check_architectures() {
+    [[ -e "$APP/$1" ]] || return
+    local actual
+    actual="$(lipo -archs "$APP/$1" 2>/dev/null)"
+    [[ " $actual " == *" arm64 "* && " $actual " == *" x86_64 "* ]] ||
+        problems+=("architectures '${actual:-unknown}': $1 (expected arm64 and x86_64)")
+}
+
 # A dSYM whose UUID no longer matches the binary uploads cleanly and symbolicate nothing,
 # so a release fails here rather than shipping unsymbolicated crash reports. Read the UUID
 # from LC_UUID with otool: `dwarfdump --uuid` is the Apple tool's flag, and some toolchains
 # `dwarfdump` is llvm-dwarfdump, which does not accept it.
+#
+# Both files are fat, so each architecture needs its own match; comparing first UUIDs would
+# pass whenever the slices happen to be ordered the same way and hide the rest.
 macho_uuid() {
-    otool -l "$1" 2>/dev/null | awk '/cmd LC_UUID/{getline; getline; print $2}' | tr -d '-'
+    otool -arch "$2" -l "$1" 2>/dev/null | awk '/cmd LC_UUID/{getline; getline; print $2}' | tr -d '-'
 }
 
 check_dsym() {
-    local binary="$1" dsym="$2" elf="$3" want have
+    local binary="$1" dsym="$2" elf="$3" arch want have
     # `binary` is bundle-relative (as with check_present), so the existence test has to look
     # inside the .app; testing it against the checkout would find nothing and skip the check.
     [[ -e "$APP/$binary" ]] || return
     # The DWARF file inside a dSYM is named after the executable, not the .dSYM bundle, so the
     # two names are separate arguments rather than one derived from the other.
-    want="$(macho_uuid "$APP/$binary")"
-    [[ -n "$want" ]] || { problems+=("binary records no UUID: $binary"); return; }
-    have="$(macho_uuid "$ROOT/dist/dSYMs/$dsym/Contents/Resources/DWARF/$elf")"
-    [[ "$have" == "$want" ]] || problems+=("no dSYM matches $binary (uuid $want, dSYM $dsym has ${have:-none})")
+    for arch in arm64 x86_64; do
+        want="$(macho_uuid "$APP/$binary" "$arch")"
+        [[ -n "$want" ]] || { problems+=("binary records no $arch UUID: $binary"); continue; }
+        have="$(macho_uuid "$ROOT/dist/dSYMs/$dsym/Contents/Resources/DWARF/$elf" "$arch")"
+        [[ "$have" == "$want" ]] ||
+            problems+=("no $arch dSYM matches $binary (uuid $want, dSYM $dsym has ${have:-none})")
+    done
 }
 
 # The browser bridge and the tunnel APK are optional only for debug builds: a release
@@ -250,6 +273,10 @@ if [[ "$CONFIGURATION" == "release" ]]; then
     check_dsym "Contents/Resources/proxymaxx-cli" "proxymaxx-cli.dSYM" "proxymaxx-cli"
     check_dsym "Contents/MacOS/proxymaxx-browser-host" "proxymaxx-browser-host.dSYM" "proxymaxx-browser-host"
 fi
+
+check_architectures "Contents/MacOS/ProxyMaxx"
+check_architectures "Contents/MacOS/proxymaxx-browser-host"
+check_architectures "Contents/Resources/proxymaxx-cli"
 
 check_signature "Contents/MacOS/ProxyMaxx"
 check_signature "Contents/MacOS/proxymaxx-browser-host"
@@ -270,7 +297,7 @@ if (( ${#problems[@]} > 0 )); then
     printf '❌ %s\n' "${problems[@]}" >&2
     exit 1
 fi
-echo "    all companions present; signatures valid; linked against SDK $MACOS_SDK_VERSION"
+echo "    all companions present; arm64+x86_64 slices everywhere; signatures valid; linked against SDK $MACOS_SDK_VERSION"
 if [[ -d "$ROOT/dist/dSYMs" ]]; then
     echo "    dSYMs in dist/dSYMs match the bundled binaries"
 fi

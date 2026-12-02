@@ -2,8 +2,8 @@
 #
 # Linker flags that make SwiftPM record the real macOS SDK version in the binary.
 #
-# Sourced, not executed: it defines MACOS_SDK_VERSION and MACOS_SDK_LINK_FLAGS, which
-# every `swift build` in this directory passes through.
+# Sourced, not executed: it defines MACOS_SDK_VERSION, MACOS_SDK_LINK_FLAGS, and
+# MACOS_ARCH_FLAGS, which every shipping `swift build` in this directory passes through.
 #
 # SwiftPM's build system links object files without `-platform_version`, so ld falls
 # back to the deployment target for the SDK version it writes into LC_BUILD_VERSION.
@@ -34,4 +34,15 @@ MACOS_SDK_LINK_FLAGS=(
     -Xlinker macos
     -Xlinker "$MACOS_DEPLOYMENT_TARGET"
     -Xlinker "$MACOS_SDK_VERSION"
+)
+
+# Every artifact that leaves this checkout runs on Intel Macs too, so it is linked fat.
+# SwiftPM takes architectures as `--arch`, once per slice. A single-arch build is still the
+# default for `swift build` and Scripts/run.sh: a developer runs where they are, and only
+# the shipped binaries need both slices.
+#
+# `--arch` accepts only one value per flag, so the array repeats it.
+MACOS_ARCH_FLAGS=(
+    --arch arm64
+    --arch x86_64
 )
