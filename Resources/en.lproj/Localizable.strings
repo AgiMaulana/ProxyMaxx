@@ -770,6 +770,7 @@
 "common.reverseProxy" = "Reverse Proxy";
 "menu.reverseProxy" = "Reverse Proxy…";
 "inspector.viaInlet" = "Via";
+"inspector.inletClientIdentity" = "Client certificate";
 "inlet.title" = "Reverse Proxy";
 "inlet.pointClient" = "Point a client at http://localhost:<local port>";
 "inlet.enabled" = "Enabled";
@@ -809,6 +810,18 @@
 "inlet.rewritten" = "Upstream";
 "inlet.keepClientHost" = "Preserve Host in Header fields";
 "inlet.keepClientHostHelp" = "The upstream sees the Host the client sent. Use it only when the server routes on that name; otherwise it can reject the request.";
+"inlet.clientCertificate" = "Client Certificate";
+"inlet.clientCertificateFile" = "Certificate File";
+"inlet.clientCertificatePlaceholder" = ".p12, .pfx, or PEM certificate";
+"inlet.chooseFile" = "Choose…";
+"inlet.clientCertificateHelp" = "Presented only on this entry's upstream TLS handshake. A PKCS#12 bundle carries its own key.";
+"inlet.clientKeyFile" = "Private Key File";
+"inlet.clientKeyPlaceholder" = "PEM private key";
+"inlet.clientKeyHelp" = "The certificate's matching PEM private key.";
+"inlet.clientCertificatePassword" = "Passphrase";
+"inlet.clientCertificatePasswordPlaceholder" = "Optional";
+"inlet.clientCertificatePasswordHelp" = "Stored in the login keychain, never in rules.json.";
+"inlet.removeClientCertificate" = "Remove Client Certificate";
 "inlet.automaticPort" = "Automatic";
 "inlet.invalidPort" = "The local port must be between 1024 and 65535, or left empty for automatic.";
 "inlet.invalidUpstream" = "An entry needs a remote host and a port between 1 and 65535.";

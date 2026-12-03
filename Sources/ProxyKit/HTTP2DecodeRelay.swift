@@ -96,6 +96,8 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// Set for a Reverse Proxy listener, so every stream is tagged with the entry that
     /// served it exactly as the HTTP/1.1 inlet path tags its flows.
     private let inletSource: String?
+    /// The client certificate the entry presented on the origin leg, named by file.
+    private let inletClientIdentity: String?
     /// Rewrites a client frame on its way to the origin. The Reverse Proxy inlet uses
     /// it to name the upstream authority when the entry does not preserve the client's
     /// `Host`, mirroring the HTTP/1.1 path.
@@ -159,6 +161,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         connectionID: Int? = nil,
         isIntercepted: Bool = true,
         inletSource: String? = nil,
+        inletClientIdentity: String? = nil,
         clientFrameTransform: ((HTTP2Frame) -> HTTP2Frame)? = nil,
         resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)? = nil,
         throttle: ((HTTPRequest) -> ThrottlingResolution?)? = nil,
@@ -180,6 +183,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         self.connectionID = connectionID
         self.isIntercepted = isIntercepted
         self.inletSource = inletSource
+        self.inletClientIdentity = inletClientIdentity
         self.clientFrameTransform = clientFrameTransform
         self.resolution = resolution
         self.throttle = throttle
@@ -437,7 +441,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                 onEmit: onEmit
             )
             if let inletSource {
-                recorder.markInlet(inletSource)
+                recorder.markInlet(inletSource, clientIdentity: inletClientIdentity)
             }
             var stream = Stream(recorder: recorder)
             // Throttling is resolved beside the verdict, so a locally served or blocked

@@ -275,6 +275,11 @@ other flow.
   free one rather than failing the proxy.
 - **Preserve Host** keeps the `Host` header the client sent. Off by default, because an
   origin that routes on virtual hosts rejects an authority it does not serve.
+- **Client Certificate.** An entry can present a `.p12`/`.pfx` bundle, or a PEM
+  certificate plus key, on its upstream TLS handshake. The file paths live in
+  `rules.json`; an optional passphrase lives in the login keychain. A missing or
+  unreadable identity is reported by name and the entry keeps serving plain TLS, and the
+  inspector names the certificate a flow presented.
 - Every rule applies to Reverse Proxy traffic — Map Local, Map Remote, the Allow/Block
   lists and Protobuf — because the listener feeds the same forwarder as proxied traffic.
 - The captured flow keeps the URL and `Host` the client used and names the entry it came

@@ -59,6 +59,7 @@ final class H2TestServer {
         mode: ResponseMode = .plain,
         certificatePEM: String,
         privateKeyPEM: String,
+        clientCertificateAuthorityPEM: String? = nil,
         body: String,
         contentType: String = "application/json"
     ) throws {
@@ -74,6 +75,14 @@ final class H2TestServer {
             privateKey: .privateKey(key)
         )
         configuration.minimumTLSVersion = .tlsv12
+        if let clientCertificateAuthorityPEM {
+            // A client certificate has no server hostname; require the certificate and
+            // verify its chain without the hostname check.
+            configuration.certificateVerification = .noHostnameVerification
+            configuration.trustRoots = .certificates(
+                try NIOSSLCertificate.fromPEMBytes(Array(clientCertificateAuthorityPEM.utf8))
+            )
+        }
         switch alpn {
         case .h2Only:
             configuration.applicationProtocols = ["h2"]

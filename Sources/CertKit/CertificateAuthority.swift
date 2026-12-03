@@ -226,6 +226,52 @@ public final class CertificateAuthority: @unchecked Sendable {
         )
     }
 
+    /// Generate a client certificate for mutual TLS, signed by this authority.
+    ///
+    /// The client-auth extended key usage is what a verifying origin requires; a leaf
+    /// made for server authentication is rejected even when its chain is trusted.
+    public func makeClientCertificate(
+        commonName: String,
+        validityDays: Int? = nil
+    ) throws -> LeafCertificate {
+        let key = P256.Signing.PrivateKey()
+        let publicKey = Certificate.PublicKey(key.publicKey)
+        let subject = try DistinguishedName { CommonName(commonName) }
+
+        let now = Date()
+        let notBefore = now.addingTimeInterval(-3600)
+        let effectiveValidityDays = validityDays ?? Self.maximumLeafValidityDays(issuedOn: notBefore)
+        let notAfter = notBefore.addingTimeInterval(TimeInterval(effectiveValidityDays) * 86_400)
+
+        let certificate = try Certificate(
+            version: .v3,
+            serialNumber: Certificate.SerialNumber(),
+            publicKey: publicKey,
+            notValidBefore: notBefore,
+            notValidAfter: notAfter,
+            issuer: self.certificate.subject,
+            subject: subject,
+            extensions: try Certificate.Extensions {
+                Critical(BasicConstraints.notCertificateAuthority)
+                Critical(KeyUsage(digitalSignature: true))
+                try ExtendedKeyUsage([.clientAuth])
+                SubjectKeyIdentifier(hash: publicKey)
+                AuthorityKeyIdentifier(keyIdentifier: authorityKeyIdentifier)
+            },
+            issuerPrivateKey: Certificate.PrivateKey(privateKey)
+        )
+
+        return LeafCertificate(
+            host: commonName,
+            certificate: certificate,
+            privateKey: key,
+            notBefore: notBefore,
+            notAfter: notAfter,
+            pem: try certificate.serializeAsPEM().pemString,
+            der: try derEncode(certificate)
+        )
+    }
+
     /// Build SAN entries for a host that may be a DNS name, wildcard, or IP literal.
     static func subjectAlternativeNames(forHost host: String) -> [GeneralName] {
         let trimmed = host.trimmingCharacters(in: .whitespaces).lowercased()

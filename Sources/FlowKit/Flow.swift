@@ -48,6 +48,10 @@ public struct Flow: Identifiable, Codable, Sendable {
     /// forwarding to a fixed upstream), naming the entry and the upstream. Optional so
     /// session logs written before the tool existed still decode.
     public var inletSource: String?
+    /// The client certificate file a Reverse Proxy entry presented to its upstream, named
+    /// by file so a failed handshake is attributable. Nil for every dial that used no
+    /// per-entry identity and for entries whose identity could not be read.
+    public var inletClientIdentity: String?
     /// Set when a DNS Spoofing rule sent the dial to another address, naming the rule.
     /// The captured request still names the host the client asked for; only the dial
     /// address changed. Optional so session logs written before the tool existed decode.
@@ -95,6 +99,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         remappedBy: String? = nil,
         remappedTo: String? = nil,
         inletSource: String? = nil,
+        inletClientIdentity: String? = nil,
         dnsSpoofedBy: String? = nil,
         dnsSpoofedTo: String? = nil,
         scriptedBy: String? = nil,
@@ -123,6 +128,7 @@ public struct Flow: Identifiable, Codable, Sendable {
         self.remappedBy = remappedBy
         self.remappedTo = remappedTo
         self.inletSource = inletSource
+        self.inletClientIdentity = inletClientIdentity
         self.dnsSpoofedBy = dnsSpoofedBy
         self.dnsSpoofedTo = dnsSpoofedTo
         self.scriptedBy = scriptedBy

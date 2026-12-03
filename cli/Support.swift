@@ -224,9 +224,12 @@ enum Help {
                            fixed upstream, so a client that cannot use a proxy is pointed
                            at http://localhost:<local port> instead. Fields: --local-port N
                            (0 = automatic), --host, --port, --scheme http|https,
-                           --preserve-host BOOL, --name, --enabled. A positional upstream
+                           --preserve-host BOOL, --client-certificate PATH,
+                           --client-key PATH, --name, --enabled. A positional upstream
                            accepts host:port or scheme://host[:port]. The exchange is
                            captured like proxied traffic, so Map Local and the rest apply.
+                           A client identity is a .p12/.pfx bundle, or a PEM certificate
+                           plus --client-key; a passphrase lives in the login keychain.
       proxymaxx-cli rules dns-spoofing list | get <id> | create <host> | update <id>
                                     | delete <id> | enable [<id>] | disable [<id>]
       proxymaxx-cli dns-spoofing on | off
@@ -583,6 +586,8 @@ enum InletJSON {
             "port": rule.upstreamPort,
             "scheme": rule.upstreamScheme,
             "preserve_host": rule.keepsClientHost,
+            "client_certificate": rule.clientCertificatePath ?? NSNull(),
+            "client_key": rule.clientKeyPath ?? NSNull()
         ]
     }
 
@@ -604,6 +609,14 @@ enum InletJSON {
             rule.upstreamPort = port
         }
         if let preserve = object["preserve_host"] as? Bool { rule.keepsClientHost = preserve }
+        if let certificate = object["client_certificate"] as? String {
+            let trimmed = certificate.trimmingCharacters(in: .whitespaces)
+            rule.clientCertificatePath = trimmed.isEmpty ? nil : trimmed
+        }
+        if let key = object["client_key"] as? String {
+            let trimmed = key.trimmingCharacters(in: .whitespaces)
+            rule.clientKeyPath = trimmed.isEmpty ? nil : trimmed
+        }
     }
 
     /// Parse `host:port`, `scheme://host[:port]` or a bare host.

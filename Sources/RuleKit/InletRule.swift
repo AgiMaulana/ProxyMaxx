@@ -26,6 +26,12 @@ public struct InletRule: Identifiable, Codable, Hashable, Sendable {
     /// the client sent. That is what a virtual host needs — the origin routes on `Host`,
     /// and rewriting it would fall through to its default site.
     public var keepsClientHost: Bool
+    /// `.p12`/`.pfx` bundle, or the certificate half of a PEM pair, presented only on this
+    /// entry's upstream TLS handshake. The path is stored; the passphrase is not.
+    public var clientCertificatePath: String?
+    /// PEM private key paired with `clientCertificatePath`. Nil when the certificate is a
+    /// PKCS#12 bundle that carries its own key.
+    public var clientKeyPath: String?
 
     public init(
         id: UUID = UUID(),
@@ -35,7 +41,9 @@ public struct InletRule: Identifiable, Codable, Hashable, Sendable {
         upstreamHost: String = "",
         upstreamPort: Int = 443,
         upstreamScheme: String = "https",
-        keepsClientHost: Bool = false
+        keepsClientHost: Bool = false,
+        clientCertificatePath: String? = nil,
+        clientKeyPath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -45,6 +53,24 @@ public struct InletRule: Identifiable, Codable, Hashable, Sendable {
         self.upstreamPort = upstreamPort
         self.upstreamScheme = InletRule.normalizeScheme(upstreamScheme)
         self.keepsClientHost = keepsClientHost
+        self.clientCertificatePath = Self.normalizedPath(clientCertificatePath)
+        self.clientKeyPath = Self.normalizedPath(clientKeyPath)
+    }
+
+    private static func normalizedPath(_ path: String?) -> String? {
+        guard let path else { return nil }
+        let trimmed = path.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// True when the entry names a client certificate for its upstream dial.
+    public var hasClientIdentity: Bool { clientCertificatePath != nil }
+
+    /// The file name shown in the entry list and inspector. Never includes the directory.
+    public var clientIdentityName: String? {
+        guard let path = clientCertificatePath else { return nil }
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.isEmpty ? path : name
     }
 
     public var usesTLS: Bool { upstreamScheme == "https" }
@@ -82,6 +108,7 @@ public struct InletRule: Identifiable, Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, name, isEnabled, localPort
         case upstreamHost, upstreamPort, upstreamScheme, keepsClientHost
+        case clientCertificatePath, clientKeyPath
     }
 
     // Every field added after the first release decodes with a default, so a rule file
@@ -99,6 +126,12 @@ public struct InletRule: Identifiable, Codable, Hashable, Sendable {
         upstreamPort = try container.decodeIfPresent(Int.self, forKey: .upstreamPort)
             ?? InletRule.defaultPort(forScheme: upstreamScheme)
         keepsClientHost = try container.decodeIfPresent(Bool.self, forKey: .keepsClientHost) ?? false
+        clientCertificatePath = Self.normalizedPath(
+            try container.decodeIfPresent(String.self, forKey: .clientCertificatePath)
+        )
+        clientKeyPath = Self.normalizedPath(
+            try container.decodeIfPresent(String.self, forKey: .clientKeyPath)
+        )
     }
 }
 

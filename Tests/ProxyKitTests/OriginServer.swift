@@ -18,7 +18,14 @@ final class OriginServer {
     private let receivedLock = NSLock()
     private var received: [String] = []
 
-    init(tls: Bool, certificatePEM: String? = nil, privateKeyPEM: String? = nil, body: String, contentType: String = "application/json") throws {
+    init(
+        tls: Bool,
+        certificatePEM: String? = nil,
+        privateKeyPEM: String? = nil,
+        clientCertificateAuthorityPEM: String? = nil,
+        body: String,
+        contentType: String = "application/json"
+    ) throws {
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         self.body = body
         self.contentType = contentType
@@ -30,6 +37,14 @@ final class OriginServer {
                 privateKey: .privateKey(key)
             )
             configuration.minimumTLSVersion = .tlsv12
+            if let clientCertificateAuthorityPEM {
+                // A client certificate has no server hostname to match; verify the chain
+                // and require the certificate, but do not apply hostname verification.
+                configuration.certificateVerification = .noHostnameVerification
+                configuration.trustRoots = .certificates(
+                    try NIOSSLCertificate.fromPEMBytes(Array(clientCertificateAuthorityPEM.utf8))
+                )
+            }
             self.tlsContext = try NIOSSLContext(configuration: configuration)
         } else {
             self.tlsContext = nil

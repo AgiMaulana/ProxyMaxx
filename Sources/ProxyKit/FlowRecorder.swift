@@ -81,11 +81,21 @@ final class FlowRecorder: @unchecked Sendable {
         mutate { $0.isIntercepted = true }
     }
 
-    /// Record that a Map Remote rule redirected this request, naming the rule and the
-    /// origin it was dialled against. Called before the upstream connect, so a flow that
-    /// later fails still says where it was sent.
-    func markInlet(_ description: String) {
-        mutate { $0.inletSource = description }
+    /// Record that the request arrived through a Reverse Proxy listener, naming the entry,
+    /// its upstream, and the client certificate it will present when one is configured.
+    /// Called before the upstream connect, so a flow that later fails still says where it
+    /// was sent.
+    func markInlet(_ description: String, clientIdentity: String?) {
+        mutate { flow in
+            flow.inletSource = description
+            flow.inletClientIdentity = clientIdentity
+        }
+    }
+
+    /// Clear the identity when a later rule moves the dial away from the entry's own
+    /// upstream, so the inspector never claims a certificate was sent somewhere it was not.
+    func markInletClientIdentity(_ name: String?) {
+        mutate { $0.inletClientIdentity = name }
     }
 
     /// Record that a DNS Spoofing rule changed the address this request was dialled

@@ -688,12 +688,17 @@ public final class ProxyEngine: @unchecked Sendable {
     /// of the origin, the SOCKS5 handshake runs first, and only then are TLS and the
     /// caller's handlers installed — a TLS handler put in earlier would emit its
     /// ClientHello into the hop's greeting.
+    ///
+    /// `clientIdentity` is presented only to the origin named by this dial. Reverse Proxy
+    /// entries pass their own resolved identity; every other caller leaves it nil and keeps
+    /// the engine's shared context.
     func connectUpstream(
         host: String,
         port: Int,
         useTLS: Bool,
         serverHostname: String,
         offerHTTP2: Bool = false,
+        clientIdentity: UpstreamClientIdentity? = nil,
         initializer: @escaping (Channel) -> EventLoopFuture<Void>
     ) -> EventLoopFuture<Channel> {
         // A DNS Spoofing match changes the address this dial reaches, in both transports:
@@ -706,6 +711,7 @@ public final class ProxyEngine: @unchecked Sendable {
                 useTLS: useTLS,
                 offerHTTP2: offerHTTP2,
                 serverHostname: serverHostname,
+                clientIdentity: clientIdentity,
                 initializer: initializer
             )
         }
@@ -753,12 +759,14 @@ public final class ProxyEngine: @unchecked Sendable {
         useTLS: Bool,
         offerHTTP2: Bool,
         serverHostname: String,
+        clientIdentity: UpstreamClientIdentity?,
         initializer: @escaping (Channel) -> EventLoopFuture<Void>
     ) -> EventLoopFuture<Void> {
         let tlsFuture: EventLoopFuture<Void>
         if useTLS {
             do {
-                let context = offerHTTP2 ? h2ClientTLSContext : clientTLSContext
+                let context = clientIdentity?.context(offeringHTTP2: offerHTTP2)
+                    ?? (offerHTTP2 ? h2ClientTLSContext : clientTLSContext)
                 // SNI must be omitted for IP literals; NIOSSL rejects them outright.
                 let sni = Self.isIPAddress(serverHostname) ? nil : serverHostname
                 let handler = try NIOSSLClientHandler(context: context, serverHostname: sni)
@@ -857,7 +865,30 @@ public final class ProxyEngine: @unchecked Sendable {
         return inletChannels.compactMapValues { $0.channel.localAddress?.port }
     }
 
+    /// Resolve the entry's client identity once, before its listener binds.
+    ///
+    /// A broken identity is a diagnostic, not a bind failure: the entry keeps serving the
+    /// client side and dials upstream with the default TLS context, so one bad file cannot
+    /// take the listener — or every other entry — down.
+    private func resolveInletClientIdentity(for rule: InletRule) -> UpstreamClientIdentity? {
+        guard rule.hasClientIdentity else { return nil }
+        do {
+            return try UpstreamClientIdentityLoader.load(
+                for: rule,
+                verifyUpstreamCertificates: configuration.verifyUpstreamCertificates
+            )
+        } catch {
+            emit(.diagnostic(
+                "reverse proxy \(rule.displayName): client certificate "
+                    + "\(rule.clientIdentityName ?? "unknown") unavailable — \(error). "
+                    + "Continuing without it."
+            ))
+            return nil
+        }
+    }
+
     private func bindInlet(_ rule: InletRule) throws -> Channel {
+        let clientIdentity = resolveInletClientIdentity(for: rule)
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 128)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -868,7 +899,11 @@ public final class ProxyEngine: @unchecked Sendable {
                     return channel.eventLoop.makeFailedFuture(ProxyKitError.tlsSetup("engine deallocated"))
                 }
                 return self.resolveClientApp(for: channel).flatMap { clientApp in
-                    let binding = InletBinding(rule: rule, localPort: rule.localPort)
+                    let binding = InletBinding(
+                        rule: rule,
+                        localPort: rule.localPort,
+                        clientIdentity: clientIdentity
+                    )
                     let acceptor = InletAcceptor(engine: self, binding: binding, clientApp: clientApp)
                     return channel.pipeline.addHandler(acceptor, name: HandlerName.inletAcceptor)
                 }
@@ -1121,6 +1156,7 @@ public final class ProxyEngine: @unchecked Sendable {
             clientAddress: HTTPForwardHandler.clientAddress(channel),
             connectionID: connectionID,
             inletSource: "\(rule.displayName) → \(rule.upstreamDescription)",
+            inletClientIdentity: binding.clientIdentity?.displayName,
             clientFrameTransform: transform
         )
         let originTap = HTTP2FrameRelay(
@@ -1130,7 +1166,7 @@ public final class ProxyEngine: @unchecked Sendable {
             onError: { [capture] error in capture.connectionEnded("h2 connection error: \(error)") }
         )
 
-        probeUpstreamALPN(target: target) { upstream in
+        probeUpstreamALPN(target: target, clientIdentity: binding.clientIdentity) { upstream in
             upstream.pipeline.addHandler(NIOHTTP2Handler(mode: .client), name: HandlerName.http2)
                 .flatMap { upstream.pipeline.addHandler(HTTP2WindowReplenisher(), name: HandlerName.http2Windows) }
                 .flatMap { upstream.pipeline.addHandler(originTap, name: HandlerName.relay) }
@@ -1386,6 +1422,7 @@ public final class ProxyEngine: @unchecked Sendable {
     /// advertisement.
     private func probeUpstreamALPN(
         target: (host: String, port: Int),
+        clientIdentity: UpstreamClientIdentity? = nil,
         appending: @escaping (Channel) -> EventLoopFuture<Void>
     ) -> EventLoopFuture<(probe: Channel?, negotiated: String?)> {
         let negotiated = group.next().makePromise(of: String?.self)
@@ -1395,7 +1432,8 @@ public final class ProxyEngine: @unchecked Sendable {
             port: target.port,
             useTLS: true,
             serverHostname: target.host,
-            offerHTTP2: true
+            offerHTTP2: true,
+            clientIdentity: clientIdentity
         ) { upstream in
             upstream.pipeline.addHandler(observer, name: HandlerName.alpnObserve)
                 .flatMap { appending(upstream) }
@@ -1723,6 +1761,7 @@ public final class ProxyEngine: @unchecked Sendable {
         connectionID: Int?,
         isIntercepted: Bool = true,
         inletSource: String? = nil,
+        inletClientIdentity: String? = nil,
         clientFrameTransform: ((HTTP2Frame) -> HTTP2Frame)? = nil
     ) -> HTTP2StreamCapture {
         HTTP2StreamCapture(
@@ -1733,6 +1772,7 @@ public final class ProxyEngine: @unchecked Sendable {
             connectionID: connectionID,
             isIntercepted: isIntercepted,
             inletSource: inletSource,
+            inletClientIdentity: inletClientIdentity,
             clientFrameTransform: clientFrameTransform,
             resolution: { [weak self] request in
                 guard let self else { return nil }

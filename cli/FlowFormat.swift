@@ -37,6 +37,7 @@ enum FlowFormat {
         /// entry and upstream in `inletSource`.
         var inlet: Bool
         var inletSource: String?
+        var inletClientIdentity: String?
         var durationMs: Double?
         var requestBytes: Int
         var responseBytes: Int
@@ -99,6 +100,7 @@ enum FlowFormat {
             dnsSpoofedTo: flow.dnsSpoofedTo,
             inlet: flow.isInlet,
             inletSource: flow.inletSource,
+            inletClientIdentity: flow.inletClientIdentity,
             durationMs: flow.timing.total.map { ($0 * 1000).rounded() },
             requestBytes: flow.requestBytes,
             responseBytes: flow.responseBytes,

@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import FlowKit
 import RuleKit
 
@@ -84,6 +86,7 @@ struct InletView: View {
             return rule.displayName.lowercased().contains(needle)
                 || rule.upstreamDescription.lowercased().contains(needle)
                 || "\(rule.localPort)".contains(needle)
+                || (rule.clientIdentityName?.lowercased().contains(needle) ?? false)
         }
         return filtered.map { RuleRow(rule: $0.element, order: $0.offset + 1) }
     }
@@ -261,6 +264,9 @@ struct InletView: View {
             // A duplicate on a fixed port would fight its source for it.
             copy.localPort = 0
             copy.name = copy.name.isEmpty ? "" : "\(copy.name) copy"
+            if let password = InletClientIdentityKeychain.password(for: id) {
+                try? InletClientIdentityKeychain.setPassword(password, for: copy.id)
+            }
             rules.addInletRule(copy)
         }
         onApply()
@@ -268,6 +274,7 @@ struct InletView: View {
 
     private func delete(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
+        for id in ids { InletClientIdentityKeychain.removePassword(for: id) }
         rules.removeInletRules(ids: ids)
         selection.subtract(ids)
         onApply()
@@ -293,6 +300,7 @@ struct InletEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: InletRule
     @State private var localPortText: String
+    @State private var clientPassword: String
     @State private var validationMessage: String?
 
     init(rule: InletRule, isNew: Bool, siblings: [InletRule], onSave: @escaping (InletRule) -> Void) {
@@ -302,6 +310,9 @@ struct InletEditorView: View {
         self.onSave = onSave
         _draft = State(initialValue: rule)
         _localPortText = State(initialValue: rule.localPort == 0 ? "" : "\(rule.localPort)")
+        _clientPassword = State(
+            initialValue: InletClientIdentityKeychain.password(for: rule.id) ?? ""
+        )
     }
 
     var body: some View {
@@ -314,6 +325,7 @@ struct InletEditorView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     entryCard
                     upstreamCard
+                    clientIdentityCard
                 }
                 .padding(18)
             }
@@ -321,7 +333,7 @@ struct InletEditorView: View {
             Divider()
             footer
         }
-        .frame(width: 560, height: 470)
+        .frame(width: 560, height: 560)
     }
 
     private var entryCard: some View {
@@ -409,6 +421,103 @@ struct InletEditorView: View {
         }
     }
 
+    private var clientIdentityCard: some View {
+        GroupBox("inlet.clientCertificate") {
+            VStack(alignment: .leading, spacing: 12) {
+                labeledField("inlet.clientCertificateFile") {
+                    HStack(spacing: 8) {
+                        TextField("inlet.clientCertificatePlaceholder", text: certificatePath)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.body, design: .monospaced))
+                        Button("inlet.chooseFile") { chooseCertificate() }
+                    }
+                }
+                Text("inlet.clientCertificateHelp")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if hasClientCertificate {
+                    if !isPKCS12 {
+                        labeledField("inlet.clientKeyFile") {
+                            HStack(spacing: 8) {
+                                TextField("inlet.clientKeyPlaceholder", text: privateKeyPath)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(.body, design: .monospaced))
+                                Button("inlet.chooseFile") { choosePrivateKey() }
+                            }
+                        }
+                        Text("inlet.clientKeyHelp")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    labeledField("inlet.clientCertificatePassword") {
+                        SecureField("inlet.clientCertificatePasswordPlaceholder", text: $clientPassword)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    Text("inlet.clientCertificatePasswordHelp")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Button("inlet.removeClientCertificate", role: .destructive) {
+                        draft.clientCertificatePath = nil
+                        draft.clientKeyPath = nil
+                        clientPassword = ""
+                    }
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private var hasClientCertificate: Bool {
+        !(draft.clientCertificatePath ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private var isPKCS12: Bool {
+        guard let path = draft.clientCertificatePath else { return false }
+        return ["p12", "pfx"].contains(URL(fileURLWithPath: path).pathExtension.lowercased())
+    }
+
+    private var certificatePath: Binding<String> {
+        Binding(
+            get: { draft.clientCertificatePath ?? "" },
+            set: { draft.clientCertificatePath = $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    private var privateKeyPath: Binding<String> {
+        Binding(
+            get: { draft.clientKeyPath ?? "" },
+            set: { draft.clientKeyPath = $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    private func chooseCertificate() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = ["p12", "pfx", "pem", "crt", "cer"].compactMap {
+            UTType(filenameExtension: $0)
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        draft.clientCertificatePath = url.path
+        if ["p12", "pfx"].contains(url.pathExtension.lowercased()) {
+            draft.clientKeyPath = nil
+        }
+    }
+
+    private func choosePrivateKey() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = ["pem", "key"].compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        draft.clientKeyPath = url.path
+    }
+
     private func labeledField<Content: View>(
         _ title: LocalizedStringKey,
         @ViewBuilder content: () -> Content
@@ -454,6 +563,24 @@ struct InletEditorView: View {
             validationMessage = L10n.format("inlet.portConflict", duplicate.displayName)
             return
         }
+
+        candidate.clientCertificatePath = candidate.clientCertificatePath?
+            .trimmingCharacters(in: .whitespaces)
+        candidate.clientKeyPath = candidate.clientKeyPath?.trimmingCharacters(in: .whitespaces)
+        if candidate.clientCertificatePath?.isEmpty == true { candidate.clientCertificatePath = nil }
+        if candidate.clientKeyPath?.isEmpty == true { candidate.clientKeyPath = nil }
+        if !candidate.hasClientIdentity { candidate.clientKeyPath = nil }
+
+        do {
+            try InletClientIdentityKeychain.setPassword(
+                candidate.hasClientIdentity ? clientPassword : nil,
+                for: candidate.id
+            )
+        } catch {
+            validationMessage = "\(error)"
+            return
+        }
+
         onSave(candidate)
         dismiss()
     }
