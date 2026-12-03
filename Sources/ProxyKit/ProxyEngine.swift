@@ -4,6 +4,7 @@ import NIOCore
 import NIOPosix
 import NIOHTTP1
 import NIOHTTP2
+import NIOHPACK
 import NIOSSL
 import Logging
 import CertKit
@@ -927,30 +928,15 @@ public final class ProxyEngine: @unchecked Sendable {
         let fallbackHost = channel.localAddress?.ipAddress ?? "localhost"
         let sniffer = ClientHelloSniffer { [weak self, weak channel] sniffer, outcome in
             guard let self, let channel else { return }
-            let serverName: String?
-            if case .complete(_, let name) = outcome, let name, !name.isEmpty {
-                serverName = name
-            } else {
-                serverName = nil
-            }
-            let certificateHost = serverName ?? fallbackHost
-            Task {
-                do {
-                    let context = try await self.mitmContext(forHost: certificateHost)
-                    channel.eventLoop.execute {
-                        self.installInletTLS(
-                            channel: channel,
-                            context: context,
-                            sniffer: sniffer,
-                            frontend: frontend,
-                            ruleName: binding.rule.displayName
-                        )
-                    }
-                } catch {
-                    self.emit(.diagnostic("reverse proxy TLS setup failed [\(binding.rule.displayName)]: \(error)"))
-                    channel.close(promise: nil)
-                }
-            }
+            self.decideInletProtocol(
+                channel: channel,
+                sniffer: sniffer,
+                outcome: outcome,
+                binding: binding,
+                frontend: frontend,
+                clientApp: clientApp,
+                fallbackHost: fallbackHost
+            )
         }
 
         let chain = removeHandlers([HandlerName.inletAcceptor], from: channel)
@@ -994,6 +980,248 @@ public final class ProxyEngine: @unchecked Sendable {
             case .failure(let error):
                 self.emit(.diagnostic("reverse proxy setup failed [\(ruleName)]: \(error)"))
                 channel.close(promise: nil)
+            }
+        }
+    }
+
+    /// Choose what a TLS Reverse Proxy listener answers, from the client's offer and
+    /// what the entry's upstream can actually speak.
+    ///
+    /// This mirrors `decideTunnelProtocol`: an h2 offer is answered with h2 only when
+    /// the origin negotiates it, so an h1-only upstream keeps the client on HTTP/1.1
+    /// and the listener produces no h2 flow. A client that never offered h2, or an
+    /// engine with decoding off, keeps the pre-ALPN pipeline untouched.
+    private func decideInletProtocol(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        outcome: ClientHello.InspectResult,
+        binding: InletBinding,
+        frontend: ChannelHandler,
+        clientApp: ClientApp?,
+        fallbackHost: String
+    ) {
+        precondition(channel.eventLoop.inEventLoop)
+        let serverName: String?
+        let protocols: [String]
+        switch outcome {
+        case .complete(let offered, let name):
+            protocols = offered
+            serverName = name
+        case .needMore, .notAClientHello:
+            protocols = []
+            serverName = nil
+        }
+
+        let certificateHost: String
+        if let serverName, !serverName.isEmpty {
+            certificateHost = serverName
+        } else {
+            certificateHost = fallbackHost
+        }
+
+        let rule = binding.rule
+        guard configuration.http2DecodingEnabled, rule.usesTLS, protocols.contains("h2") else {
+            startInletTLS(
+                channel: channel,
+                sniffer: sniffer,
+                frontend: frontend,
+                ruleName: rule.displayName,
+                certificateHost: certificateHost,
+                advertiseHTTP2: false
+            )
+            return
+        }
+
+        startInletHTTP2DecodeRelay(
+            channel: channel,
+            sniffer: sniffer,
+            binding: binding,
+            frontend: frontend,
+            clientApp: clientApp,
+            certificateHost: certificateHost
+        )
+    }
+
+    /// Build the MITM context off the event loop, then install the HTTP/1.1 inlet
+    /// pipeline with it. Used both for clients that never offered h2 and for an h2
+    /// client whose origin fell back to HTTP/1.1.
+    private func startInletTLS(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        frontend: ChannelHandler,
+        ruleName: String,
+        certificateHost: String,
+        advertiseHTTP2: Bool
+    ) {
+        Task {
+            do {
+                let context = try await self.mitmContext(
+                    forHost: certificateHost,
+                    advertiseHTTP2: advertiseHTTP2
+                )
+                channel.eventLoop.execute {
+                    self.installInletTLS(
+                        channel: channel,
+                        context: context,
+                        sniffer: sniffer,
+                        frontend: frontend,
+                        ruleName: ruleName
+                    )
+                }
+            } catch {
+                self.emit(.diagnostic("reverse proxy TLS setup failed [\(ruleName)]: \(error)"))
+                channel.close(promise: nil)
+            }
+        }
+    }
+
+    /// Probe the entry's upstream for h2 and, when it answers h2, install the same
+    /// decode stack an intercepted tunnel uses.
+    ///
+    /// The probe is the origin leg: it is dialled once with `offerHTTP2`, its ALPN
+    /// answer is mirrored onto the client leg, and the frames the client sends cross
+    /// the middle through `HTTP2FrameRelay` into `HTTP2StreamCapture`.
+    private func startInletHTTP2DecodeRelay(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        binding: InletBinding,
+        frontend: ChannelHandler,
+        clientApp: ClientApp?,
+        certificateHost: String
+    ) {
+        let rule = binding.rule
+        let target = (host: rule.upstreamHost, port: rule.upstreamPort)
+        let connectionID = nextHTTP2ConnectionID()
+        let upstreamAuthority = ResolvedTarget(
+            scheme: rule.upstreamScheme,
+            host: rule.upstreamHost,
+            port: rule.upstreamPort,
+            path: "",
+            isIntercepted: true
+        ).hostHeader
+        let transform: ((HTTP2Frame) -> HTTP2Frame)? = rule.keepsClientHost ? nil : { frame in
+            guard case .headers(var payload) = frame.payload,
+                  payload.headers.contains(name: ":method"),
+                  payload.headers.contains(name: ":authority")
+            else { return frame }
+            // Rebuild in place: `replaceOrAdd` appends, which would move the
+            // pseudo-header behind the regular fields and break the h2 framing.
+            var headers = HPACKHeaders()
+            headers.reserveCapacity(payload.headers.count)
+            for header in payload.headers {
+                let value = header.name.lowercased() == ":authority" ? upstreamAuthority : header.value
+                headers.add(name: header.name, value: value, indexing: header.indexable)
+            }
+            payload.headers = headers
+            return HTTP2Frame(streamID: frame.streamID, payload: .headers(payload))
+        }
+        let capture = makeHTTP2StreamCapture(
+            target: target,
+            clientApp: clientApp,
+            clientAddress: HTTPForwardHandler.clientAddress(channel),
+            connectionID: connectionID,
+            inletSource: "\(rule.displayName) → \(rule.upstreamDescription)",
+            clientFrameTransform: transform
+        )
+        let originTap = HTTP2FrameRelay(
+            onFrame: { [capture] frame in capture.observeOriginFrame(frame) },
+            shouldRelay: { [capture] frame in capture.shouldRelayOriginFrame(frame) },
+            onEnded: { [capture] in capture.connectionEnded("h2 connection closed before every stream completed") },
+            onError: { [capture] error in capture.connectionEnded("h2 connection error: \(error)") }
+        )
+
+        probeUpstreamALPN(target: target) { upstream in
+            upstream.pipeline.addHandler(NIOHTTP2Handler(mode: .client), name: HandlerName.http2)
+                .flatMap { upstream.pipeline.addHandler(HTTP2WindowReplenisher(), name: HandlerName.http2Windows) }
+                .flatMap { upstream.pipeline.addHandler(originTap, name: HandlerName.relay) }
+                .flatMap {
+                    capture.bindOriginWriter(channel: upstream)
+                    return upstream.eventLoop.makeSucceededVoidFuture()
+                }
+        }.flatMap { probe, negotiated -> EventLoopFuture<Void> in
+            guard let probe, negotiated == "h2" else {
+                if let probe {
+                    probe.close(promise: nil)
+                }
+                self.startInletTLS(
+                    channel: channel,
+                    sniffer: sniffer,
+                    frontend: frontend,
+                    ruleName: rule.displayName,
+                    certificateHost: certificateHost,
+                    advertiseHTTP2: false
+                )
+                return channel.eventLoop.makeSucceededVoidFuture()
+            }
+            return self.wireInletHTTP2DecodeRelay(
+                channel: channel,
+                sniffer: sniffer,
+                probe: probe,
+                originTap: originTap,
+                capture: capture,
+                certificateHost: certificateHost
+            )
+        }.whenFailure { error in
+            self.emit(.diagnostic("reverse proxy TLS setup failed [\(rule.displayName)]: \(error)"))
+            channel.close(promise: nil)
+        }
+    }
+
+    /// Install the MITM TLS handler advertising h2 and wire the inlet's decode stack.
+    private func wireInletHTTP2DecodeRelay(
+        channel: Channel,
+        sniffer: ClientHelloSniffer,
+        probe: Channel,
+        originTap: HTTP2FrameRelay,
+        capture: HTTP2StreamCapture,
+        certificateHost: String
+    ) -> EventLoopFuture<Void> {
+        let h2Context: EventLoopFuture<NIOSSLContext> = {
+            let promise = channel.eventLoop.makePromise(of: NIOSSLContext.self)
+            Task {
+                do {
+                    promise.succeed(try await self.mitmContext(forHost: certificateHost, advertiseHTTP2: true))
+                } catch {
+                    promise.fail(error)
+                }
+            }
+            return promise.futureResult
+        }()
+
+        return h2Context.flatMap { context -> EventLoopFuture<Void> in
+            let clientTap = HTTP2FrameRelay(
+                onFrame: { [capture] frame in capture.observeClientFrame(frame) },
+                shouldRelay: { [capture] frame in capture.shouldRelayClientFrame(frame) },
+                transform: { [capture] frame in capture.frameForOrigin(frame) },
+                onEnded: { [capture] in capture.connectionEnded("h2 connection closed before every stream completed") },
+                onError: { [capture] error in capture.connectionEnded("h2 connection error: \(error)") }
+            )
+            // A client that offered h2 but negotiated anything else would push
+            // HTTP/1.1 into an h2-only connection, so it is closed rather than relayed.
+            let clientObserver = ALPNObserver { [weak self, weak channel] result in
+                guard case .success(let negotiated) = result, negotiated != "h2" else { return }
+                self?.emit(.diagnostic(
+                    "client negotiated \(negotiated ?? "nothing") on an h2-advertised connection [\(certificateHost)]; closing"
+                ))
+                channel?.close(promise: nil)
+            }
+
+            return self.resumeTunnel(
+                channel: channel,
+                sniffer: sniffer,
+                sslContext: context,
+                host: certificateHost
+            ) { clientChannel, sslHandler in
+                self.installHTTP2DecodeStack(
+                    clientChannel: clientChannel,
+                    sslHandler: sslHandler,
+                    clientObserver: clientObserver,
+                    clientTap: clientTap,
+                    originTap: originTap,
+                    capture: capture,
+                    probe: probe,
+                    removingFrontend: false
+                )
             }
         }
     }
@@ -1268,29 +1496,11 @@ public final class ProxyEngine: @unchecked Sendable {
         // emits a flow and so wastes the number, but the capture cannot be built without
         // an identifier to tag the flows it will emit.
         let connectionID = nextHTTP2ConnectionID()
-        let capture = HTTP2StreamCapture(
+        let capture = makeHTTP2StreamCapture(
             target: target,
-            configuration: configuration,
             clientApp: clientApp,
             clientAddress: HTTPForwardHandler.clientAddress(channel),
-            connectionID: connectionID,
-            resolution: { [weak self] request in
-                guard let self else { return nil }
-                return self.resolution(for: request)
-            },
-            throttle: { [weak self] request in
-                guard let self else { return nil }
-                return self.throttleResolution(for: request)
-            },
-            scriptRequest: { [weak self] request in self?.scriptRequest(request) },
-            scriptResponse: { [weak self] rule, request, response in
-                self?.scriptResponse(rule: rule, request: request, response: response) ?? response
-            },
-            breakpointMatch: { [weak self] request in self?.breakpointMatch(for: request) },
-            breakpoints: breakpoints,
-            dialUpstream: Self.remapDialer(engine: self),
-            onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
-            onEmit: { [weak self] flow in self?.emitFlow(flow) }
+            connectionID: connectionID
         )
         let originTap = HTTP2FrameRelay(
             onFrame: { [capture] frame in capture.observeOriginFrame(frame) },
@@ -1491,27 +1701,95 @@ public final class ProxyEngine: @unchecked Sendable {
             }
 
             return self.resumeTunnel(channel: channel, sniffer: sniffer, sslContext: context, host: target.host) { clientChannel, sslHandler in
-                let pipeline = clientChannel.pipeline
-                let h2Handler = NIOHTTP2Handler(mode: .server)
-                let replenisher = HTTP2WindowReplenisher()
-                // Inbound order is h2 → replenisher → tap: the replenisher answers this
-                // leg's own receive windows, and its WINDOW_UPDATE writes ride back
-                // through the h2 handler below it.
-                return pipeline.removeHandler(name: HandlerName.frontend)
-                    .flatMap { pipeline.addHandler(clientObserver, name: HandlerName.alpnObserve, position: .after(sslHandler)) }
-                    .flatMap { pipeline.addHandler(h2Handler, name: HandlerName.http2, position: .after(clientObserver)) }
-                    .flatMap { pipeline.addHandler(replenisher, name: HandlerName.http2Windows, position: .after(h2Handler)) }
-                    .flatMap { pipeline.addHandler(clientTap, name: HandlerName.relay, position: .after(replenisher)) }
-                    .flatMap {
-                        // The writer binds before reads resume, so no request HEADERS can
-                        // arrive ahead of it and a Map Local match is always servable.
-                        capture.bindClientWriter(channel: clientChannel)
-                        clientTap.peer = probe
-                        originTap.peer = clientChannel
-                        return clientChannel.eventLoop.makeSucceededVoidFuture()
-                    }
+                self.installHTTP2DecodeStack(
+                    clientChannel: clientChannel,
+                    sslHandler: sslHandler,
+                    clientObserver: clientObserver,
+                    clientTap: clientTap,
+                    originTap: originTap,
+                    capture: capture,
+                    probe: probe,
+                    removingFrontend: true
+                )
             }
         }
+    }
+
+    /// Build the capture shared by every decoded h2 connection.
+    private func makeHTTP2StreamCapture(
+        target: (host: String, port: Int),
+        clientApp: ClientApp?,
+        clientAddress: String?,
+        connectionID: Int?,
+        isIntercepted: Bool = true,
+        inletSource: String? = nil,
+        clientFrameTransform: ((HTTP2Frame) -> HTTP2Frame)? = nil
+    ) -> HTTP2StreamCapture {
+        HTTP2StreamCapture(
+            target: target,
+            configuration: configuration,
+            clientApp: clientApp,
+            clientAddress: clientAddress,
+            connectionID: connectionID,
+            isIntercepted: isIntercepted,
+            inletSource: inletSource,
+            clientFrameTransform: clientFrameTransform,
+            resolution: { [weak self] request in
+                guard let self else { return nil }
+                return self.resolution(for: request)
+            },
+            throttle: { [weak self] request in
+                guard let self else { return nil }
+                return self.throttleResolution(for: request)
+            },
+            scriptRequest: { [weak self] request in self?.scriptRequest(request) },
+            scriptResponse: { [weak self] rule, request, response in
+                self?.scriptResponse(rule: rule, request: request, response: response) ?? response
+            },
+            breakpointMatch: { [weak self] request in self?.breakpointMatch(for: request) },
+            breakpoints: breakpoints,
+            dialUpstream: Self.remapDialer(engine: self),
+            onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
+            onEmit: { [weak self] flow in self?.emitFlow(flow) }
+        )
+    }
+
+    /// Install the server-side h2 stack behind the MITM TLS handler and wire both
+    /// relays to their peers.
+    ///
+    /// Inbound order is h2 → replenisher → tap: the replenisher answers this leg's own
+    /// receive windows, and its `WINDOW_UPDATE` writes ride back through the h2 handler
+    /// below it. A tunnel replaces the HTTP/1.1 front end; a Reverse Proxy inlet never
+    /// installed one.
+    private func installHTTP2DecodeStack(
+        clientChannel: Channel,
+        sslHandler: ChannelHandler,
+        clientObserver: ALPNObserver,
+        clientTap: HTTP2FrameRelay,
+        originTap: HTTP2FrameRelay,
+        capture: HTTP2StreamCapture,
+        probe: Channel,
+        removingFrontend: Bool
+    ) -> EventLoopFuture<Void> {
+        let pipeline = clientChannel.pipeline
+        let h2Handler = NIOHTTP2Handler(mode: .server)
+        let replenisher = HTTP2WindowReplenisher()
+        let removal = removingFrontend
+            ? pipeline.removeHandler(name: HandlerName.frontend)
+            : clientChannel.eventLoop.makeSucceededVoidFuture()
+        return removal
+            .flatMap { pipeline.addHandler(clientObserver, name: HandlerName.alpnObserve, position: .after(sslHandler)) }
+            .flatMap { pipeline.addHandler(h2Handler, name: HandlerName.http2, position: .after(clientObserver)) }
+            .flatMap { pipeline.addHandler(replenisher, name: HandlerName.http2Windows, position: .after(h2Handler)) }
+            .flatMap { pipeline.addHandler(clientTap, name: HandlerName.relay, position: .after(replenisher)) }
+            .flatMap {
+                // The writer binds before reads resume, so no request HEADERS can
+                // arrive ahead of it and a Map Local match is always servable.
+                capture.bindClientWriter(channel: clientChannel)
+                clientTap.peer = probe
+                originTap.peer = clientChannel
+                return clientChannel.eventLoop.makeSucceededVoidFuture()
+            }
     }
 
     /// Hand bytes that were read to classify a connection back to the pipeline.

@@ -161,6 +161,138 @@ final class InletIntegrationTests: XCTestCase {
         XCTAssertEqual(flow.request.scheme, "https")
     }
 
+    func testAnH2InletDecodesEachStreamAndTagsTheConnection() throws {
+        let fixture = try start()
+        defer { fixture.stop() }
+
+        let leaf = try fixture.certificateAuthority.makeLeafCertificate(forHost: "127.0.0.1")
+        let origin = try H2TestServer(
+            alpn: .h2Only,
+            certificatePEM: leaf.certificatePEM,
+            privateKeyPEM: leaf.privateKeyPEM,
+            body: "from-h2-origin"
+        )
+        let originPort = try origin.start()
+        defer { origin.stop() }
+
+        let rule = InletRule(name: "h2", localPort: 0, upstreamHost: "127.0.0.1",
+                             upstreamPort: originPort, upstreamScheme: "https")
+        fixture.engine.inletRules = [rule]
+        let localPort = try XCTUnwrap(fixture.engine.boundInletPorts[rule.id])
+
+        let result = try curl(
+            url: "https://localhost:\(localPort)/h2",
+            extraArguments: ["--http2", "--cacert", fixture.caURL().path]
+        )
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.output, "from-h2-origin")
+
+        let flow = try XCTUnwrap(fixture.collector.waitForCompletedFlow(timeout: 5))
+        XCTAssertEqual(flow.request.httpVersion, "HTTP/2")
+        XCTAssertEqual(flow.request.path, "/h2")
+        XCTAssertEqual(flow.response?.statusCode, 200)
+        XCTAssertEqual(flow.response?.body, Data("from-h2-origin".utf8))
+        XCTAssertTrue(flow.isInlet)
+        XCTAssertEqual(flow.inletSource, "h2 → https://127.0.0.1:\(originPort)")
+        XCTAssertNotNil(flow.connectionID, "h2 inlet streams group by connection")
+    }
+
+    func testAnH2InletRecordsOneFlowPerStream() throws {
+        let fixture = try start()
+        defer { fixture.stop() }
+
+        let leaf = try fixture.certificateAuthority.makeLeafCertificate(forHost: "127.0.0.1")
+        let origin = try H2TestServer(
+            alpn: .h2Only,
+            certificatePEM: leaf.certificatePEM,
+            privateKeyPEM: leaf.privateKeyPEM,
+            body: "from-h2-origin"
+        )
+        let originPort = try origin.start()
+        defer { origin.stop() }
+
+        let rule = InletRule(name: "h2", localPort: 0, upstreamHost: "127.0.0.1",
+                             upstreamPort: originPort, upstreamScheme: "https")
+        fixture.engine.inletRules = [rule]
+        let localPort = try XCTUnwrap(fixture.engine.boundInletPorts[rule.id])
+
+        let result = try runCurl([
+            "-sS", "--max-time", "20", "--noproxy", "*", "--http2",
+            "--cacert", fixture.caURL().path,
+            "https://localhost:\(localPort)/one",
+            "https://localhost:\(localPort)/two",
+        ])
+        XCTAssertEqual(result.status, 0, result.output)
+
+        let flows = fixture.collector.waitForFlows(
+            matching: { $0.request.httpVersion == "HTTP/2" },
+            count: 2,
+            timeout: 5
+        )
+        XCTAssertEqual(Set(flows.map(\.request.path)), ["/one", "/two"])
+        XCTAssertEqual(Set(flows.compactMap(\.connectionID)).count, 1, "both streams share one connection number")
+    }
+
+    func testMapLocalAnswersAnH2InletStreamBeforeTheOrigin() throws {
+        let fixture = try start()
+        defer { fixture.stop() }
+
+        let leaf = try fixture.certificateAuthority.makeLeafCertificate(forHost: "127.0.0.1")
+        let origin = try H2TestServer(
+            alpn: .h2Only,
+            certificatePEM: leaf.certificatePEM,
+            privateKeyPEM: leaf.privateKeyPEM,
+            body: "from-h2-origin"
+        )
+        let originPort = try origin.start()
+        defer { origin.stop() }
+
+        let mapped = fixture.scratch.appendingPathComponent("mapped-h2.txt")
+        try Data("from-map-local".utf8).write(to: mapped)
+
+        let rule = InletRule(name: "h2", localPort: 0, upstreamHost: "127.0.0.1",
+                             upstreamPort: originPort, upstreamScheme: "https")
+        fixture.engine.inletRules = [rule]
+        fixture.engine.mapLocalRules = [
+            MapLocalRule(name: "mapped", url: "/mapped", matchStyle: .contains,
+                         includePath: true, destination: .file(mapped.path))
+        ]
+        let localPort = try XCTUnwrap(fixture.engine.boundInletPorts[rule.id])
+
+        let result = try curl(
+            url: "https://localhost:\(localPort)/mapped",
+            extraArguments: ["--http2", "--cacert", fixture.caURL().path]
+        )
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.output, "from-map-local")
+        XCTAssertTrue(origin.receivedRequests.isEmpty, "a Map Local match never dials the h2 origin")
+
+        let flow = try XCTUnwrap(fixture.collector.waitForCompletedFlow(timeout: 5))
+        XCTAssertEqual(flow.request.httpVersion, "HTTP/2")
+        XCTAssertEqual(flow.response?.body, Data("from-map-local".utf8))
+    }
+
+    func testAnH2ClientFallsBackToH1WhenTheUpstreamIsH1Only() throws {
+        let fixture = try start(tlsOrigin: true)
+        defer { fixture.stop() }
+
+        let rule = InletRule(name: "h1-upstream", localPort: 0, upstreamHost: "localhost",
+                             upstreamPort: fixture.originPort, upstreamScheme: "https")
+        fixture.engine.inletRules = [rule]
+        let localPort = try XCTUnwrap(fixture.engine.boundInletPorts[rule.id])
+
+        let result = try curl(
+            url: "https://localhost:\(localPort)/fallback",
+            extraArguments: ["--http2", "--cacert", fixture.caURL().path]
+        )
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.output, "from-origin")
+
+        let flow = try XCTUnwrap(fixture.collector.waitForCompletedFlow(timeout: 5))
+        XCTAssertEqual(flow.request.httpVersion, "HTTP/1.1", "an h1-only origin keeps the client on h1")
+        XCTAssertNil(flow.connectionID, "the h1 fallback produces no h2 flow")
+    }
+
     // MARK: - Rules still apply
 
     func testMapLocalAnswersBeforeTheInletDialsItsUpstream() throws {

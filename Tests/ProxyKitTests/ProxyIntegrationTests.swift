@@ -197,4 +197,20 @@ final class FlowCollector: @unchecked Sendable {
         }
         return nil
     }
+
+    func waitForFlows(
+        matching predicate: (Flow) -> Bool,
+        count: Int,
+        timeout: TimeInterval
+    ) -> [Flow] {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let matches = all.filter(predicate)
+            if matches.count >= count {
+                return matches
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return all.filter(predicate)
+    }
 }
