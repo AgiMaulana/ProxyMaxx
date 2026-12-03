@@ -93,6 +93,13 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// streams are decoded in full visibility, but no TLS was ever terminated — the
     /// capture tag that separates them from the MITM leg's flows.
     private let isIntercepted: Bool
+    /// Set for a Reverse Proxy listener, so every stream is tagged with the entry that
+    /// served it exactly as the HTTP/1.1 inlet path tags its flows.
+    private let inletSource: String?
+    /// Rewrites a client frame on its way to the origin. The Reverse Proxy inlet uses
+    /// it to name the upstream authority when the entry does not preserve the client's
+    /// `Host`, mirroring the HTTP/1.1 path.
+    private let clientFrameTransform: ((HTTP2Frame) -> HTTP2Frame)?
     /// The engine's number for the tunnel this capture observes. Every flow the capture
     /// emits carries it, so the streams one connection multiplexed group together in the
     /// UI (#96). Nil in fixtures and decoders that never knew the tunnel's number.
@@ -151,6 +158,8 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         clientAddress: String?,
         connectionID: Int? = nil,
         isIntercepted: Bool = true,
+        inletSource: String? = nil,
+        clientFrameTransform: ((HTTP2Frame) -> HTTP2Frame)? = nil,
         resolution: ((HTTPRequest) -> ProxyEngine.ProxyVerdict?)? = nil,
         throttle: ((HTTPRequest) -> ThrottlingResolution?)? = nil,
         scriptRequest: ((HTTPRequest) -> ProxyEngine.ScriptDecision?)? = nil,
@@ -170,6 +179,8 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         self.clientAddress = clientAddress
         self.connectionID = connectionID
         self.isIntercepted = isIntercepted
+        self.inletSource = inletSource
+        self.clientFrameTransform = clientFrameTransform
         self.resolution = resolution
         self.throttle = throttle
         self.scriptRequest = scriptRequest
@@ -198,7 +209,17 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// every `PUSH_PROMISE` arrives after this is set.
     func bindOriginWriter(channel: Channel) {
         lock.lock(); defer { lock.unlock() }
-        sendToOrigin = { frame in channel.writeAndFlush(NIOAny(frame), promise: nil) }
+        let transform = clientFrameTransform
+        sendToOrigin = { frame in
+            channel.writeAndFlush(NIOAny(transform?(frame) ?? frame), promise: nil)
+        }
+    }
+
+    /// The frame as the origin leg must see it. The relay applies this before writing
+    /// to its peer; the breakpoint path writes through `sendToOrigin`, which applies
+    /// the same rewrite.
+    func frameForOrigin(_ frame: HTTP2Frame) -> HTTP2Frame {
+        clientFrameTransform?(frame) ?? frame
     }
 
     // MARK: - Frame observation
@@ -415,6 +436,9 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                 configuration: configuration,
                 onEmit: onEmit
             )
+            if let inletSource {
+                recorder.markInlet(inletSource)
+            }
             var stream = Stream(recorder: recorder)
             // Throttling is resolved beside the verdict, so a locally served or blocked
             // stream is never paced and a remapped one carries its profile to its relay.

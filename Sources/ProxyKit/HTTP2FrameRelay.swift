@@ -25,6 +25,9 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
     private var pendingFrames: [HTTP2Frame] = []
     private let onFrame: ((HTTP2Frame) -> Void)?
     private let shouldRelay: ((HTTP2Frame) -> Bool)?
+    /// Rewrites a frame on its way to the peer. The Reverse Proxy inlet uses it to
+    /// name the upstream authority on a request the client addressed to the listener.
+    private let transform: ((HTTP2Frame) -> HTTP2Frame)?
     private let onEnded: (() -> Void)?
     private let onError: ((Error) -> Void)?
 
@@ -87,16 +90,19 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
     ///     swallows the frame here — the Map Local path (#83) uses this to keep the
     ///     frames of a locally answered stream from ever reaching the origin. Nil
     ///     relays everything relayable, the pre-Phase-4 behavior.
+    ///   - transform: rewrites a frame after observation and before it is relayed.
     ///   - onEnded: the connection went away (cleanly or not) — exactly once.
     ///   - onError: a protocol error tore the connection down, before `onEnded`.
     init(
         onFrame: ((HTTP2Frame) -> Void)? = nil,
         shouldRelay: ((HTTP2Frame) -> Bool)? = nil,
+        transform: ((HTTP2Frame) -> HTTP2Frame)? = nil,
         onEnded: (() -> Void)? = nil,
         onError: ((Error) -> Void)? = nil
     ) {
         self.onFrame = onFrame
         self.shouldRelay = shouldRelay
+        self.transform = transform
         self.onEnded = onEnded
         self.onError = onError
     }
@@ -106,15 +112,16 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
         onFrame?(frame)
         guard shouldRelay?(frame) ?? true else { return }
         guard Self.isRelayable(frame) else { return }
+        let outgoing = transform?(frame) ?? frame
         lock.lock()
         if paused {
-            pendingFrames.append(frame)
+            pendingFrames.append(outgoing)
             lock.unlock()
             return
         }
         let peer = peerChannel
         lock.unlock()
-        peer?.writeAndFlush(NIOAny(frame), promise: nil)
+        peer?.writeAndFlush(NIOAny(outgoing), promise: nil)
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
