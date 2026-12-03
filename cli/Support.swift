@@ -178,6 +178,10 @@ enum Help {
                            compose.json; `save` replaces a request of the same name, and
                            the app sees CLI writes the next time its Compose window opens.
       proxymaxx-cli status                 Print owner/pid/ports of the running proxy.
+      proxymaxx-cli mcp    [--rules PATH] [--out PATH]
+                           Run the Model Context Protocol (MCP) server over stdio
+                           JSON-RPC 2.0, exposing ProxyMaxx proxy, flow, compose,
+                           rule, breakpoint, bundle, protobuf, cert and android tools.
       proxymaxx-cli version [--short] [--json]
                            Print the installed version of ProxyMaxx. --short prints
                            the version number only; --json prints a JSON object with

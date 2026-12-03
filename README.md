@@ -32,7 +32,7 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 - **Knows which app sent each request.** Every accepted connection is matched to the macOS
   process that owns it, so the sidebar groups traffic by app and each flow names its origin.
 - **Scriptable.** `proxymaxx-cli` drives the same engine and rules from a shell or an AI
-  agent.
+  agent, and `proxymaxx-cli mcp` exposes them as a stdio MCP server.
 
 ## ProxyMaxx compared
 
@@ -472,18 +472,28 @@ double, or a second ProxyMaxx — while this proxy still terminates TLS and capt
 
 - A headless **CLI** that drives the same engine and rules, for scripts and AI agents. See
   [Command line](#command-line) and [cli/README.md](cli/README.md).
+- An **MCP server** (`proxymaxx-cli mcp`) speaking Model Context Protocol (JSON-RPC 2.0 over
+  stdio), exposing proxy lifecycle (`proxy_status`, `proxy_start`, `proxy_stop`,
+  `system_proxy`, `proxy_host`), traffic inspection & diff (`flows_list`, `flows_diff`,
+  `clear_session`), ad-hoc requests (`compose_send`, `compose_saved`), live rule &
+  breakpoint control (`rules_manage`, `breakpoint_control`), bundles and schemas
+  (`bundle_manage`, `protobuf_schemas`, `rule_import_har`, `config_transfer`), certificate
+  & Android setup (`cert_manage`, `android_manage`), diagnostics (`proxy_info`), and
+  read-only resources (`proxymaxx://status`, `proxymaxx://version`, `proxymaxx://paths`,
+  `proxymaxx://template/http-response`).
+
+  ```json
+  {
+    "mcpServers": {
+      "proxymaxx": {
+        "command": "/Applications/ProxyMaxx.app/Contents/Resources/proxymaxx-cli",
+        "args": ["mcp"]
+      }
+    }
+  }
+  ```
+
 - Verified end to end by integration tests that drive the proxy with real `curl`.
-
-## Roadmap
-
-Not yet implemented, ordered by how contained the change is.
-
-**Contained — no proxy-pipeline change:**
-
-1. **MCP server** — wraps the CLI surface that already exists over JSON-RPC; no engine
-   work, and every rule and flow command is already headless.
-
-The order follows blast radius: a `Contained` item needs no knowledge of the NIO pipeline.
 
 ## Quick start
 
@@ -520,6 +530,7 @@ proxymaxx-cli serve --detach --port 9090         # fire-and-forget; returns at o
 proxymaxx-cli flows --host api.example.com --method POST
 proxymaxx-cli flows diff <id-a> <id-b> --format unified   # compare two captures
 proxymaxx-cli compose --url https://httpbin.org/get       # send one request
+proxymaxx-cli mcp                                        # stdio JSON-RPC 2.0 MCP server
 proxymaxx-cli stop
 ```
 
@@ -713,6 +724,7 @@ Sources/
                 controller
   SystemKit     networksetup system proxy, certificate trust, the browser bridge
   CodeGenKit    request code generation (Copy as cURL)
+  MCPKit        stdio JSON-RPC 2.0 MCP server wrapping the headless CLI surface
   Branding      the app icon and accent
   BrowserHost   the browser companion's native messaging host
   ProxyMaxxApp  SwiftUI app
@@ -728,6 +740,7 @@ Tests/
   ProxyKitTests     end-to-end MITM, HTTP/2 decode, h2c tunnels, opaque tunnel, plain HTTP,
                     Map Local, Reverse Proxy and WebSocket, driven with real curl and h2 clients
   SystemKitTests    the Android installer, browser bridge and CLI companion
+  MCPKitTests       JSON-RPC 2.0 framing, MCP handshake, schema/tool dispatch, and pipe runner
 ```
 
 ### How the MITM works

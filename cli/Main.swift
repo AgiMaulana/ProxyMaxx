@@ -71,7 +71,7 @@ struct ProxyMaxxCLI {
             case "import":
                 try TransferCommand.import(arguments.after(command))
             case "mcp":
-                ToolCommand.unsupported("mcp", reason: "This build has no MCP server; drive the proxy with `proxymaxx-cli serve` and `proxymaxx-cli rules` instead.")
+                try await MCPCommand.run(arguments.after(command))
             case "activate", "unlink":
                 ToolCommand.unsupported(command, reason: "ProxyMaxx has no licence key, so there is nothing to activate or unlink.")
             case "export-log":
