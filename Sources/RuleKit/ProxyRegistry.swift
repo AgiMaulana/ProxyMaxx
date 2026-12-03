@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import Branding
+import FlowKit
 
 /// Who currently owns the listening proxy: the GUI app (`ProxyMaxx`) or the CLI
 /// (`proxymaxx-cli serve`).
@@ -146,6 +147,12 @@ public enum CommandIPC {
         public let throttlingRule: ThrottlingRule?
         /// `add`/`update` for the Scripting rules: the rule to insert or replace.
         public let scriptRule: ScriptRule?
+        /// `add`/`update` for the Breakpoint rules: the rule to insert or replace.
+        public let breakpointRule: BreakpointRule?
+        /// `breakpointResume`: optional edited request when resuming a paused request.
+        public let editedRequest: HTTPRequest?
+        /// `breakpointResume`/`breakpointRespond`: optional edited or mock response.
+        public let editedResponse: HTTPResponse?
         /// Selector for `remove`, `enable`, `disable`; first present field wins.
         public let targetID: String?
         public let targetName: String?
@@ -176,6 +183,9 @@ public enum CommandIPC {
             inletRule: InletRule? = nil,
             throttlingRule: ThrottlingRule? = nil,
             scriptRule: ScriptRule? = nil,
+            breakpointRule: BreakpointRule? = nil,
+            editedRequest: HTTPRequest? = nil,
+            editedResponse: HTTPResponse? = nil,
             targetID: String? = nil,
             targetName: String? = nil,
             targetURL: String? = nil,
@@ -198,6 +208,9 @@ public enum CommandIPC {
             self.inletRule = inletRule
             self.throttlingRule = throttlingRule
             self.scriptRule = scriptRule
+            self.breakpointRule = breakpointRule
+            self.editedRequest = editedRequest
+            self.editedResponse = editedResponse
             self.targetID = targetID
             self.targetName = targetName
             self.targetURL = targetURL
@@ -245,6 +258,16 @@ public enum CommandIPC {
         public let scriptRule: ScriptRule?
         /// The Scripting rules a `list` request answered with, in list order.
         public let scriptRules: [ScriptRule]?
+        /// The Breakpoint rule an `add` or `update` inserted or replaced.
+        public let breakpointRule: BreakpointRule?
+        /// The Breakpoint rules a `list` request answered with, in list order.
+        public let breakpointRules: [BreakpointRule]?
+        /// Whether the Breakpoint master switch is on.
+        public let isBreakpointEnabled: Bool?
+        /// Currently paused breakpoint exchanges, for `breakpointList`.
+        public let breakpointPauses: [BreakpointPauseSnapshot]?
+        /// Single paused breakpoint exchange, for `breakpointGet`.
+        public let breakpointPause: BreakpointPauseSnapshot?
         public let applied: Int?
         public let bundles: [MapLocalBundle]?
         public let bundle: MapLocalBundle?
@@ -269,6 +292,11 @@ public enum CommandIPC {
             isThrottlingEnabled: Bool? = nil,
             scriptRule: ScriptRule? = nil,
             scriptRules: [ScriptRule]? = nil,
+            breakpointRule: BreakpointRule? = nil,
+            breakpointRules: [BreakpointRule]? = nil,
+            isBreakpointEnabled: Bool? = nil,
+            breakpointPauses: [BreakpointPauseSnapshot]? = nil,
+            breakpointPause: BreakpointPauseSnapshot? = nil,
             applied: Int? = nil,
             bundles: [MapLocalBundle]? = nil,
             bundle: MapLocalBundle? = nil,
@@ -292,6 +320,11 @@ public enum CommandIPC {
             self.isThrottlingEnabled = isThrottlingEnabled
             self.scriptRule = scriptRule
             self.scriptRules = scriptRules
+            self.breakpointRule = breakpointRule
+            self.breakpointRules = breakpointRules
+            self.isBreakpointEnabled = isBreakpointEnabled
+            self.breakpointPauses = breakpointPauses
+            self.breakpointPause = breakpointPause
             self.applied = applied
             self.bundles = bundles
             self.bundle = bundle
@@ -322,6 +355,12 @@ public enum CommandIPC {
         case deactivateBundle
         case removeBundle
         case listBundles
+        /// Live breakpoint control for held exchanges (app or CLI `serve`).
+        case breakpointList
+        case breakpointGet
+        case breakpointResume
+        case breakpointRespond
+        case breakpointAbort
     }
 
     static func directory(_ directory: URL?) -> URL {

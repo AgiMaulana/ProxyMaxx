@@ -21,6 +21,8 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
 
     private let lock = NSLock()
     private var peerChannel: Channel?
+    private var paused = false
+    private var pendingFrames: [HTTP2Frame] = []
     private let onFrame: ((HTTP2Frame) -> Void)?
     private let shouldRelay: ((HTTP2Frame) -> Bool)?
     private let onEnded: (() -> Void)?
@@ -35,7 +37,47 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
         set {
             lock.lock()
             peerChannel = newValue
+            let buffered: [HTTP2Frame]
+            if newValue != nil && !paused {
+                buffered = pendingFrames
+                pendingFrames.removeAll()
+            } else {
+                buffered = []
+            }
             lock.unlock()
+            guard let newValue else { return }
+            for frame in buffered {
+                newValue.writeAndFlush(NIOAny(frame), promise: nil)
+            }
+        }
+    }
+
+    var isPaused: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return paused
+    }
+
+    func pause() {
+        lock.lock()
+        paused = true
+        lock.unlock()
+    }
+
+    func resume() {
+        lock.lock()
+        paused = false
+        let peer = peerChannel
+        let buffered: [HTTP2Frame]
+        if peer != nil {
+            buffered = pendingFrames
+            pendingFrames.removeAll()
+        } else {
+            buffered = []
+        }
+        lock.unlock()
+        guard let peer else { return }
+        for frame in buffered {
+            peer.writeAndFlush(NIOAny(frame), promise: nil)
         }
     }
 
@@ -63,9 +105,16 @@ final class HTTP2FrameRelay: ChannelInboundHandler {
         let frame = unwrapInboundIn(data)
         onFrame?(frame)
         guard shouldRelay?(frame) ?? true else { return }
-        if Self.isRelayable(frame), let peer = peerChannel {
-            peer.writeAndFlush(NIOAny(frame), promise: nil)
+        guard Self.isRelayable(frame) else { return }
+        lock.lock()
+        if paused {
+            pendingFrames.append(frame)
+            lock.unlock()
+            return
         }
+        let peer = peerChannel
+        lock.unlock()
+        peer?.writeAndFlush(NIOAny(frame), promise: nil)
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {

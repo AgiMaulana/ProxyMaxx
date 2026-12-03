@@ -179,8 +179,8 @@ enum ServeCommand {
         note("rules: \(engine.mapLocalRules.count) map local, \(engine.mapRemoteRules.count) map remote, \(engine.inletRules.count) reverse proxy from \(rulesFile.path) (watching for changes)")
         note(
             "rules: \(engine.mapLocalRules.count) map local, \(engine.mapRemoteRules.count) map remote, "
-            + "\(engine.inletRules.count) reverse proxy, \(engine.scriptRules.count) scripting "
-            + "from \(rulesFile.path) (watching for changes)"
+            + "\(engine.inletRules.count) reverse proxy, \(engine.scriptRules.count) scripting, "
+            + "\(engine.breakpointRules.count) breakpoint from \(rulesFile.path) (watching for changes)"
         )
         note("session log: \(sessionLog.url.path) (read it with `proxymaxx-cli flows`)")
         note("set http_proxy/https_proxy (or a device) to 127.0.0.1:\(boundPort); SIGINT stops")
@@ -196,11 +196,12 @@ enum ServeCommand {
                     note(
                         "rules reloaded: \(fresh.mapLocalRules.count) map local, "
                         + "\(fresh.mapRemoteRules.count) map remote, \(fresh.inletRules.count) reverse proxy, "
-                        + "\(fresh.scriptRules.count) scripting"
+                        + "\(fresh.scriptRules.count) scripting, \(fresh.breakpointRules.count) breakpoint"
                     )
                 }
                 lastModified = modified(at: rulesFile)
-                try? await Task.sleep(for: .milliseconds(400))
+                consumeBreakpointIPC(engine: engine)
+                try? await Task.sleep(for: .milliseconds(250))
             }
         }
         defer { watcher.cancel() }
@@ -242,6 +243,55 @@ enum ServeCommand {
         engine.inletRules = file.isInletEnabled ? file.inletRules : []
         engine.dnsRules = file.isDnsSpoofingEnabled ? file.dnsRules : []
         engine.scriptRules = file.isScriptingEnabled ? file.scriptRules : []
+        engine.breakpointRules = file.isBreakpointEnabled ? file.breakpointRules : []
+    }
+
+    private static func consumeBreakpointIPC(engine: ProxyEngine) {
+        for (url, message) in CommandIPC.pendingMessages() {
+            let result: CommandIPC.Result?
+            switch message.op {
+            case .breakpointList:
+                result = CommandIPC.Result(
+                    id: message.id, ok: true,
+                    breakpointPauses: engine.breakpoints.pendingSnapshots()
+                )
+            case .breakpointGet:
+                if let targetID = message.targetID, let id = UUID(uuidString: targetID),
+                   let snapshot = engine.breakpoints.snapshot(id: id) {
+                    result = CommandIPC.Result(id: message.id, ok: true, breakpointPause: snapshot)
+                } else {
+                    result = CommandIPC.Result(id: message.id, ok: false, error: "no paused exchange with that id")
+                }
+            case .breakpointResume:
+                if let targetID = message.targetID, let id = UUID(uuidString: targetID),
+                   engine.breakpoints.resume(id: id, editedRequest: message.editedRequest, editedResponse: message.editedResponse) {
+                    result = CommandIPC.Result(id: message.id, ok: true)
+                } else {
+                    result = CommandIPC.Result(id: message.id, ok: false, error: "no paused exchange with that id")
+                }
+            case .breakpointRespond:
+                if let targetID = message.targetID, let id = UUID(uuidString: targetID),
+                   let response = message.editedResponse,
+                   engine.breakpoints.respond(id: id, with: response) {
+                    result = CommandIPC.Result(id: message.id, ok: true)
+                } else {
+                    result = CommandIPC.Result(id: message.id, ok: false, error: "no paused exchange or missing response")
+                }
+            case .breakpointAbort:
+                if let targetID = message.targetID, let id = UUID(uuidString: targetID),
+                   engine.breakpoints.abort(id: id) {
+                    result = CommandIPC.Result(id: message.id, ok: true)
+                } else {
+                    result = CommandIPC.Result(id: message.id, ok: false, error: "no paused exchange with that id")
+                }
+            default:
+                result = nil
+            }
+            if let result {
+                try? CommandIPC.respond(result)
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     /// Publish the engine's state for the browser companion, mirroring

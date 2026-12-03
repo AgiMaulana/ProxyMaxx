@@ -47,6 +47,10 @@ public final class RuleStore: ObservableObject {
     @Published public var scriptRules: [ScriptRule] = []
     @Published public var isScriptingEnabled: Bool = false
 
+    /// Breakpoint rules, in the order they are evaluated.
+    @Published public var breakpointRules: [BreakpointRule] = []
+    @Published public var isBreakpointEnabled: Bool = true
+
     public let bundleStorageDirectory: URL
 
     /// Where the rules are saved on disk; `nil` keeps the store in memory only, which is
@@ -125,6 +129,8 @@ public final class RuleStore: ObservableObject {
         throttlingRules = state.throttlingRules
         isScriptingEnabled = state.isScriptingEnabled
         scriptRules = state.scriptRules
+        isBreakpointEnabled = state.isBreakpointEnabled
+        breakpointRules = state.breakpointRules
     }
 
     private func save() {
@@ -177,7 +183,9 @@ public final class RuleStore: ObservableObject {
             isThrottlingEnabled: isThrottlingEnabled,
             throttlingRules: throttlingRules,
             isScriptingEnabled: isScriptingEnabled,
-            scriptRules: scriptRules
+            scriptRules: scriptRules,
+            isBreakpointEnabled: isBreakpointEnabled,
+            breakpointRules: breakpointRules
         )
     }
 
@@ -547,6 +555,59 @@ public final class RuleStore: ObservableObject {
         let target = index + offset
         guard scriptRules.indices.contains(target) else { return }
         scriptRules.swapAt(index, target)
+    }
+
+    // MARK: - Breakpoints
+
+    /// The breakpoint rules the proxy should evaluate right now, in list order.
+    public var effectiveBreakpointRules: [BreakpointRule] {
+        isBreakpointEnabled ? breakpointRules : []
+    }
+
+    public func addBreakpointRule(_ rule: BreakpointRule) {
+        breakpointRules.append(rule)
+    }
+
+    public func updateBreakpointRule(_ rule: BreakpointRule) {
+        guard let index = breakpointRules.firstIndex(where: { $0.id == rule.id }) else { return }
+        breakpointRules[index] = rule
+    }
+
+    public func removeBreakpointRules(ids: Set<UUID>) {
+        breakpointRules.removeAll { ids.contains($0.id) }
+    }
+
+    public func clearBreakpointRules() {
+        breakpointRules.removeAll()
+    }
+
+    public func setBreakpointRule(id: UUID, enabled: Bool) {
+        guard let index = breakpointRules.firstIndex(where: { $0.id == id }) else { return }
+        breakpointRules[index].isEnabled = enabled
+    }
+
+    public func duplicateBreakpointRule(id: UUID) {
+        guard let index = breakpointRules.firstIndex(where: { $0.id == id }) else { return }
+        var copy = breakpointRules[index]
+        copy.id = UUID()
+        copy.name = copy.name.isEmpty ? "" : "\(copy.name) copy"
+        breakpointRules.insert(copy, at: index + 1)
+    }
+
+    public func moveBreakpointRules(from offsets: IndexSet, to destination: Int) {
+        let moved = offsets.sorted().map { breakpointRules[$0] }
+        var remaining = breakpointRules
+        for index in offsets.sorted(by: >) { remaining.remove(at: index) }
+        let insertAt = max(0, min(destination - offsets.filter { $0 < destination }.count, remaining.count))
+        remaining.insert(contentsOf: moved, at: insertAt)
+        breakpointRules = remaining
+    }
+
+    public func moveBreakpointRule(id: UUID, by offset: Int) {
+        guard let index = breakpointRules.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard breakpointRules.indices.contains(target) else { return }
+        breakpointRules.swapAt(index, target)
     }
 
     // MARK: - Protobuf

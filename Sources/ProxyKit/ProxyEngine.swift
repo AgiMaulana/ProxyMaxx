@@ -208,6 +208,28 @@ public final class ProxyEngine: @unchecked Sendable {
         }
     }
 
+    private let breakpointLock = NSLock()
+    private var _breakpointRules: [BreakpointRule] = []
+
+    /// The Breakpoint rules to apply, in evaluation order. An empty list disables pausing.
+    /// Safe to mutate from any thread.
+    public var breakpointRules: [BreakpointRule] {
+        get { breakpointLock.lock(); defer { breakpointLock.unlock() }; return _breakpointRules }
+        set {
+            breakpointLock.lock()
+            _breakpointRules = newValue
+            breakpointLock.unlock()
+        }
+    }
+
+    /// Coordinator holding currently paused breakpoint exchanges across all transport surfaces.
+    public let breakpoints = BreakpointController()
+
+    /// First enabled, actionable breakpoint rule matching `request`, if any.
+    func breakpointMatch(for request: HTTPRequest) -> BreakpointRule? {
+        BreakpointMatcher.firstMatch(in: breakpointRules, request: request)
+    }
+
     /// One scripting rule that matched, with the request it left behind and the answer
     /// it produced, if any.
     struct ScriptDecision: Sendable {
@@ -513,6 +535,7 @@ public final class ProxyEngine: @unchecked Sendable {
 
     public func stop() {
         defer { shutdownOwnedGroup() }
+        breakpoints.abortAll()
         guard let channel = serverChannel else { return }
         logger.info("stopping proxy", metadata: ["port": .stringConvertible(configuration.port)])
         try? channel.close().wait()
@@ -1263,6 +1286,8 @@ public final class ProxyEngine: @unchecked Sendable {
             scriptResponse: { [weak self] rule, request, response in
                 self?.scriptResponse(rule: rule, request: request, response: response) ?? response
             },
+            breakpointMatch: { [weak self] request in self?.breakpointMatch(for: request) },
+            breakpoints: breakpoints,
             dialUpstream: Self.remapDialer(engine: self),
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
             onEmit: { [weak self] flow in self?.emitFlow(flow) }
@@ -1381,6 +1406,22 @@ public final class ProxyEngine: @unchecked Sendable {
 
             let clientRelay = TunnelRelayHandler()
             clientRelay.onClosed = { recorder.complete() }
+            let tunnelRequest = HTTPRequest(
+                method: "PRI",
+                scheme: "https",
+                host: target.host,
+                port: target.port,
+                path: "*",
+                httpVersion: "HTTP/2"
+            )
+            self.applyTunnelBreakpointIfNeeded(
+                request: tunnelRequest,
+                client: channel,
+                upstreamFuture: channel.eventLoop.makeSucceededFuture(probe),
+                clientRelay: clientRelay,
+                upstreamRelay: upstreamRelay,
+                recorder: recorder
+            )
             // The observer sits between the SSL handler and the relay only until the
             // handshake reports back. A client that offered h2 but negotiated anything
             // else would push HTTP/1.1 into an h2-only connection, so it is closed
@@ -1544,12 +1585,30 @@ public final class ProxyEngine: @unchecked Sendable {
 
         // Connect first and wire both ends before reading from the client, so the very
         // first TLS bytes are never dropped for want of a peer.
-        let chain = removePlaintextFrontEnd(from: channel)
+        let dial = removePlaintextFrontEnd(from: channel)
             .flatMap { _ in
                 self.connectUpstream(host: target.host, port: target.port, useTLS: false, serverHostname: target.host) { upstream in
                     upstream.pipeline.addHandler(upstreamRelay, name: HandlerName.relay)
                 }
             }
+
+        let tunnelRequest = HTTPRequest(
+            method: "CONNECT",
+            scheme: target.port == 443 ? "https" : "http",
+            host: target.host,
+            port: target.port,
+            path: "/"
+        )
+        applyTunnelBreakpointIfNeeded(
+            request: tunnelRequest,
+            client: channel,
+            upstreamFuture: dial,
+            clientRelay: clientRelay,
+            upstreamRelay: upstreamRelay,
+            recorder: nil
+        )
+
+        let chain = dial
             .flatMap { upstream -> EventLoopFuture<Void> in
                 clientRelay.peer = upstream
                 upstreamRelay.peer = channel
@@ -1634,14 +1693,38 @@ public final class ProxyEngine: @unchecked Sendable {
                     )
                 }
             },
-            onFallback: { upstreamRelay.peer = channel }
+            onFallback: { [weak self] in
+                let tunnelRequest = HTTPRequest(
+                    method: "CONNECT",
+                    scheme: target.port == 443 ? "https" : "http",
+                    host: target.host,
+                    port: target.port,
+                    path: "/"
+                )
+                self?.applyTunnelBreakpointIfNeeded(
+                    request: tunnelRequest,
+                    client: channel,
+                    upstreamFuture: dial,
+                    clientRelay: clientRelay,
+                    upstreamRelay: upstreamRelay,
+                    recorder: nil
+                )
+                upstreamRelay.peer = channel
+            }
         )
         // An origin that speaks while the client has sent nothing cannot be talking to
         // a prior-knowledge h2c client: settle the tunnel as a plain relay instead of
         // holding the origin's bytes until a client byte that will only ever come after
         // them.
         upstreamRelay.onPendingStart = { [weak self] in
-            self?.releaseUndecidedTunnel(client: channel, sniffer: sniffer, upstreamRelay: upstreamRelay)
+            self?.releaseUndecidedTunnel(
+                client: channel,
+                target: target,
+                dial: dial,
+                sniffer: sniffer,
+                clientRelay: clientRelay,
+                upstreamRelay: upstreamRelay
+            )
         }
 
         let chain = removePlaintextFrontEnd(from: channel)
@@ -1682,16 +1765,70 @@ public final class ProxyEngine: @unchecked Sendable {
     /// greeting that was going to wait out a network round trip anyway.
     private func releaseUndecidedTunnel(
         client: Channel,
+        target: (host: String, port: Int),
+        dial: EventLoopFuture<Channel>,
         sniffer: H2PriorKnowledgeSniffer,
+        clientRelay: TunnelRelayHandler,
         upstreamRelay: TunnelRelayHandler
     ) {
         client.eventLoop.scheduleTask(
             in: .milliseconds(Int64(Self.originReleaseGraceMilliseconds))
-        ) {
+        ) { [weak self] in
             if sniffer.fallbackIfNoClientBytes() {
                 client.pipeline.removeHandler(sniffer, promise: nil)
+                let tunnelRequest = HTTPRequest(
+                    method: "CONNECT",
+                    scheme: target.port == 443 ? "https" : "http",
+                    host: target.host,
+                    port: target.port,
+                    path: "/"
+                )
+                self?.applyTunnelBreakpointIfNeeded(
+                    request: tunnelRequest,
+                    client: client,
+                    upstreamFuture: dial,
+                    clientRelay: clientRelay,
+                    upstreamRelay: upstreamRelay,
+                    recorder: nil
+                )
                 upstreamRelay.peer = client
             }
+        }
+    }
+
+    /// Pause an opaque `TunnelRelayHandler` tunnel when a Breakpoint rule matches it.
+    private func applyTunnelBreakpointIfNeeded(
+        request: HTTPRequest,
+        client: Channel,
+        upstreamFuture: EventLoopFuture<Channel>,
+        clientRelay: TunnelRelayHandler,
+        upstreamRelay: TunnelRelayHandler,
+        recorder: FlowRecorder?
+    ) {
+        guard let bpRule = breakpointMatch(for: request), bpRule.breakOnRequest else { return }
+        recorder?.markBreakpointed(bpRule.displayName)
+        clientRelay.pause()
+        upstreamRelay.pause()
+        let pauseID = breakpoints.pauseTunnel(
+            flowID: recorder?.id,
+            ruleName: bpRule.displayName,
+            request: request
+        ) { resolution in
+            switch resolution {
+            case .abort:
+                recorder?.fail("Aborted at breakpoint")
+                client.close(promise: nil)
+                upstreamFuture.whenSuccess { $0.close(promise: nil) }
+            default:
+                clientRelay.resume()
+                upstreamRelay.resume()
+            }
+        }
+        client.closeFuture.whenComplete { [weak self] _ in
+            self?.breakpoints.cancel(id: pauseID)
+        }
+        upstreamFuture.whenFailure { [weak self] _ in
+            self?.breakpoints.cancel(id: pauseID)
         }
     }
 
@@ -1734,6 +1871,8 @@ public final class ProxyEngine: @unchecked Sendable {
             scriptResponse: { [weak self] rule, request, response in
                 self?.scriptResponse(rule: rule, request: request, response: response) ?? response
             },
+            breakpointMatch: { [weak self] request in self?.breakpointMatch(for: request) },
+            breakpoints: breakpoints,
             dialUpstream: Self.remapDialer(engine: self),
             onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) },
             onEmit: { [weak self] flow in self?.emitFlow(flow) }

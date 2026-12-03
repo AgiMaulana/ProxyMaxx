@@ -46,6 +46,7 @@ struct MainView: View {
             if let owner = model.externalOwner { externalOwnerBanner(owner) }
             if model.staleSystemProxy { staleProxyBanner }
             if trustCertificateBanner { certificateTrustBanner }
+            if !model.pendingBreakpoints.isEmpty { breakpointPausedBanner }
             Divider()
             filterBar
             Divider()
@@ -82,6 +83,13 @@ struct MainView: View {
         }
         .sheet(isPresented: $model.showScriptingWindow) {
             ScriptingView(rules: model.ruleStore) { model.applyRules() }
+        }
+        .sheet(isPresented: $model.showBreakpointWindow) {
+            BreakpointView(
+                rules: model.ruleStore,
+                initialTab: model.pendingBreakpoints.isEmpty ? .rules : .held
+            ) { model.applyRules() }
+                .environmentObject(model)
         }
         .sheet(isPresented: $model.showDiffWindow) {
             DiffView(flows: flows, seed: model.diffSeed)
@@ -478,6 +486,17 @@ struct MainView: View {
             Button { model.showDnsWindow = true } label: { Label("common.dnsSpoofing", systemImage: "network.badge.shield.half.filled") }
             Button { model.showThrottlingWindow = true } label: { Label("common.networkThrottling", systemImage: "speedometer") }
             Button { model.showScriptingWindow = true } label: { Label("common.scripting", systemImage: "curlybraces") }
+            Button { model.showBreakpointWindow = true } label: {
+                if model.pendingBreakpoints.isEmpty {
+                    Label("common.breakpoint", systemImage: "pause.circle")
+                } else {
+                    Label(
+                        L10n.format("breakpoint.toolbarCount", model.pendingBreakpoints.count),
+                        systemImage: "pause.circle.fill"
+                    )
+                    .foregroundStyle(.orange)
+                }
+            }
             Button { model.showBlockListWindow = true } label: { Label("common.blockList", systemImage: "hand.raised") }
             Button { model.showDiffWindow = true } label: { Label("common.diff", systemImage: "square.split.2x1") }
             Button { model.composeSeed = nil; model.showComposeWindow = true } label: {
@@ -553,6 +572,25 @@ struct MainView: View {
                 .font(.callout)
             Spacer()
             Button("main.trustCertificateAction") { model.showCertificateSheet = true }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.16))
+    }
+
+    private var breakpointPausedBanner: some View {
+        let count = model.pendingBreakpoints.count
+        return HStack(spacing: 10) {
+            Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
+            Text(L10n.format("breakpoint.banner.paused", count))
+                .font(.callout)
+            Spacer()
+            Button("breakpoint.resumeAll") { model.resumeAllBreakpoints() }
+                .buttonStyle(.bordered)
+            Button("breakpoint.abortAll", role: .destructive) { model.abortAllBreakpoints() }
+                .buttonStyle(.bordered)
+            Button("breakpoint.banner.inspect") { model.showBreakpointWindow = true }
                 .buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, 12)
@@ -676,6 +714,9 @@ struct MainView: View {
             if let flow = selectedFlow {
                 Button("main.mapResponse") {
                     model.mapFlowToMapLocal(flow)
+                }
+                Button("breakpoint.addForFlow") {
+                    model.addBreakpointForFlow(flow)
                 }
                 Divider()
                 Button("main.copyURL") {

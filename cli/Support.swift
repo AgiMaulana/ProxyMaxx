@@ -244,6 +244,19 @@ enum Help {
                            --method --match --include-subpaths --enabled. A request script
                            mutates `request` or assigns `response` to answer without a
                            dial; a response script mutates `response`.
+      proxymaxx-cli rules breakpoint list | get <id> | create <url> | update <id>
+                                     | delete <id> | enable [<id>] | disable [<id>]
+      proxymaxx-cli breakpoint on | off
+      proxymaxx-cli breakpoint list | get <id>
+      proxymaxx-cli breakpoint resume <id> [--method M] [--url URL] [--status N]
+                                      [-H "Name: value"]... [--body TEXT | --body-file PATH]
+      proxymaxx-cli breakpoint respond <id> [--status N] [-H "Name: value"]...
+                                       [--body TEXT | --body-file PATH]
+      proxymaxx-cli breakpoint abort <id>
+                           Pause matched requests, responses, or opaque tunnels to inspect,
+                           edit, mock, resume, or abort them live. Rule flags: --request
+                           BOOL, --response BOOL, plus --name --method --match
+                           --include-subpaths --enabled.
       proxymaxx-cli rules ssl-proxying list | create --list include|exclude --pattern P
                                     | delete --list include|exclude --pattern P
                                     | enable | disable
@@ -737,6 +750,39 @@ enum ScriptingJSON {
         if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
         if let script = object["request_script"] as? String { rule.requestScript = script }
         if let script = object["response_script"] as? String { rule.responseScript = script }
+    }
+}
+
+/// The flat JSON object `rules breakpoint` reads and writes.
+enum BreakpointJSON {
+    static func object(_ rule: BreakpointRule) -> [String: Any] {
+        [
+            "id": rule.id.uuidString,
+            "name": rule.name,
+            "enabled": rule.isEnabled,
+            "method": rule.method.displayName,
+            "url": rule.url,
+            "match": rule.matchStyle.rawValue,
+            "include_subpaths": rule.includePath,
+            "break_on_request": rule.breakOnRequest,
+            "break_on_response": rule.breakOnResponse,
+        ]
+    }
+
+    static func apply(_ object: [String: Any], to rule: inout BreakpointRule) throws {
+        if let name = object["name"] as? String { rule.name = name }
+        if let enabled = object["enabled"] as? Bool { rule.isEnabled = enabled }
+        if let method = object["method"] as? String { rule.method = MethodMatch(method) }
+        if let url = object["url"] as? String { rule.url = url }
+        if let match = object["match"] as? String {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be one of contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
+        if let req = object["break_on_request"] as? Bool { rule.breakOnRequest = req }
+        if let resp = object["break_on_response"] as? Bool { rule.breakOnResponse = resp }
     }
 }
 

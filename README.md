@@ -49,7 +49,7 @@ Nothing is held back behind a paid tier: every feature ProxyMaxx ships is in thi
 | Reverse Proxy | Yes | Pro | Yes | Yes | Yes |
 | DNS Spoofing | Yes | Addon | Yes | Yes | Addon |
 | Network Throttling | Yes | Pro | Yes | Yes | Addon |
-| Breakpoints | Planned | Yes | Yes | Yes | Yes |
+| Breakpoints | Yes | Yes | Yes | Yes | Yes |
 | Mock responses | Yes (Local Override) | Pro | Yes | Yes | Addon |
 | Allow/Block list | Yes | Pro | Yes | Yes | Addon |
 | Scripting | Yes (JavaScript) | Planned | Yes | Yes | Python |
@@ -357,6 +357,34 @@ rewrite-and-stub layer a debugging proxy exists for.
 - Managed in the **Scripting** window (⇧⌘J) or headless with `proxymaxx-cli rules
   scripting` and `proxymaxx-cli scripting on|off`.
 
+### Breakpoint
+
+Pause matched requests, responses, or opaque tunnels mid-flight so you can inspect, edit,
+mock, resume, or abort live traffic before it continues.
+
+- **Rules match like every other tool** — Contains, Match Wildcard, Match Regex
+  (full-match) or Exact, optionally filtered by method — evaluated top to bottom with
+  the first match winning. Each rule chooses whether to break on **Request**, **Response**,
+  or both.
+- **Request phase** pauses before dialling or relaying upstream: edit the method, URL,
+  headers or body and click **Execute**, switch to **Mock Response** to answer the client
+  immediately without touching the origin, or **Abort** to reject the exchange.
+- **Response phase** holds the complete upstream response before the client sees it: edit
+  the status code, headers or body — `Content-Length` is reframed automatically — or
+  **Abort** to drop it.
+- **Covers every transport surface:** HTTP/1.1 (`HTTPForwardHandler` and Reverse Proxy),
+  decoded HTTP/2 tunnels (`HTTP2FrameRelay` / `HTTP2DecodeRelay`), the direct HTTP/2
+  client leg (`HTTP2ProxyHandler`), and opaque pass-through tunnels
+  (`TunnelRelayHandler`). Pausing one HTTP/2 stream leaves other multiplexed streams on
+  the same connection flowing.
+- **Held exchanges UI and banner:** whenever exchanges are paused, a banner in the main
+  window shows the count with one-click **Inspect…**, **Resume All**, and **Abort All**
+  controls, alongside the **Breakpoint** window (⇧⌘I) with **Held** and **Rules** tabs.
+  Stopping the proxy aborts any held exchanges cleanly.
+- Managed headless with `proxymaxx-cli rules breakpoint`, `proxymaxx-cli breakpoint
+  on|off`, and live pause control via `proxymaxx-cli breakpoint
+  list|get|resume|respond|abort`.
+
 ### Diff
 
 Compare two captured exchanges side by side — two flows from the session, two entries
@@ -445,15 +473,7 @@ Not yet implemented, ordered by how contained the change is.
 1. **MCP server** — wraps the CLI surface that already exists over JSON-RPC; no engine
    work, and every rule and flow command is already headless.
 
-**Cross-cutting — touches every transport surface:**
-
-2. **Breakpoint** — pause/resume state across those same four surfaces, plus a UI for
-   held exchanges.
-
-The order follows blast radius. A `Contained` item needs no knowledge of the NIO
-pipeline. A `Cross-cutting` item has to intervene at every relay path —
-`HTTPForwardHandler`, `HTTP2FrameRelay`, `HTTP2ProxyHandler`, `TunnelRelayHandler` —
-which is why the most requested of them come last.
+The order follows blast radius: a `Contained` item needs no knowledge of the NIO pipeline.
 
 ## Quick start
 
@@ -677,9 +697,10 @@ Sources/
   CertKit       Root CA and per-host leaf generation, caching, on-disk storage
   RuleKit       Wildcard matching, MatchingRule, SSLProxyingPolicy, Map Local and Map Remote
                 rules, Allow/Block rules, Reverse Proxy entries, Network Throttling
-                rules, Scripting rules, RuleStore
+                rules, Scripting rules, Breakpoint rules, RuleStore
   ProxyKit      NIO proxy engine: CONNECT, TLS MITM, opaque relay, HTTP/2 decode, flow
-                recording, JavaScriptCore scripting runtime
+                recording, JavaScriptCore scripting runtime, Breakpoint pause/resume
+                controller
   SystemKit     networksetup system proxy, certificate trust, the browser bridge
   CodeGenKit    request code generation (Copy as cURL)
   Branding      the app icon and accent

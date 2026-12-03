@@ -14,11 +14,12 @@ enum RulesCommand {
     static let supportedTools = [
         "map-local", "map-remote", "ssl-proxying", "block-list", "allow-list",
         "protobuf", "reverse-proxy", "dns-spoofing", "throttling", "scripting",
+        "breakpoint",
     ]
     /// Every tool the shipped CLI names, so an agent gets the same vocabulary here and a
     /// precise "not in this build" instead of "unknown command" for the rest.
     static let knownTools = supportedTools + [
-        "breakpoint", "network-condition",
+        "network-condition",
     ]
 
     /// The shipped CLI calls this tool `network-condition`; this build ships it as
@@ -57,6 +58,7 @@ enum RulesCommand {
         case "reverse-proxy": try await inlet(action: action, arguments: rest)
         case "dns-spoofing": try await dnsSpoofing(action: action, arguments: rest)
         case "scripting": try await scripting(action: action, arguments: rest)
+        case "breakpoint": try await breakpoint(action: action, arguments: rest)
         case "throttling": try await throttling(action: action, arguments: rest)
         case "block-list": try await blockList(tool: tool, list: .block, action: action, arguments: rest)
         case "allow-list": try await blockList(tool: tool, list: .allow, action: action, arguments: rest)
@@ -1521,6 +1523,177 @@ enum RulesCommand {
         return text
     }
 
+    // MARK: - Breakpoint
+
+    private static func breakpoint(action: String, arguments: Arguments) async throws {
+        switch action {
+        case "list": try await listBreakpoint(arguments)
+        case "get": try await getBreakpoint(arguments)
+        case "create": try await createBreakpoint(arguments)
+        case "update": try await updateBreakpoint(arguments)
+        case "delete": try await deleteBreakpoint(arguments)
+        case "enable": try await setBreakpointEnabled(arguments, enabled: true)
+        case "disable": try await setBreakpointEnabled(arguments, enabled: false)
+        default:
+            throw CLIError("breakpoint has no '\(action)' action", hint: "list|get|create|update|delete|enable|disable")
+        }
+    }
+
+    private static func breakpointSnapshot(_ arguments: Arguments) async throws -> (rules: [BreakpointRule], enabled: Bool) {
+        guard RuleCommand.appOwned(for: arguments) else {
+            let file = try RuleCommand.loadRulesFile(RuleCommand.resolveRulesFile(arguments))
+            return (file.breakpointRules, file.isBreakpointEnabled)
+        }
+        guard let result = try await RuleCommand.deliver(.listBundles, tool: "breakpoint"),
+              let rules = result.breakpointRules else {
+            throw CLIError("the GUI app did not return its live breakpoint rules")
+        }
+        return (rules, result.isBreakpointEnabled ?? true)
+    }
+
+    private static func listBreakpoint(_ arguments: Arguments) async throws {
+        let snapshot = try await breakpointSnapshot(arguments)
+        var rules = snapshot.rules
+        if let only = try boolValue(arguments, "enabled") {
+            rules = rules.filter { $0.isEnabled == only }
+        }
+        RulesEnvelope.emit(
+            tool: "breakpoint",
+            action: "list",
+            data: ["enabled": snapshot.enabled, "rules": rules.map(BreakpointJSON.object)]
+        )
+    }
+
+    private static func getBreakpoint(_ arguments: Arguments) async throws {
+        let snapshot = try await breakpointSnapshot(arguments)
+        guard let id = idArgument(arguments),
+              let rule = snapshot.rules.first(where: { $0.id == id })
+        else {
+            RulesEnvelope.fail(tool: "breakpoint", action: "get", code: "not_found", message: "no rule with that id")
+        }
+        RulesEnvelope.emit(tool: "breakpoint", action: "get", data: BreakpointJSON.object(rule))
+    }
+
+    private static func createBreakpoint(_ arguments: Arguments) async throws {
+        var rule = BreakpointRule()
+        if let input = arguments.value("input") {
+            try BreakpointJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        if let url = arguments.positional.first { rule.url = url }
+        try applyBreakpointFlags(arguments, to: &rule)
+
+        guard !rule.url.trimmingCharacters(in: .whitespaces).isEmpty else {
+            RulesEnvelope.fail(
+                tool: "breakpoint", action: "create", code: "invalid_input",
+                message: "create needs a URL, e.g. `rules breakpoint create 'api.example.com/*'`"
+            )
+        }
+        guard rule.isActionable else {
+            RulesEnvelope.fail(
+                tool: "breakpoint", action: "create", code: "invalid_input",
+                message: "create needs at least one of break_on_request or break_on_response enabled"
+            )
+        }
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.add, breakpointRule: rule, tool: "breakpoint")?.breakpointRule ?? rule
+        } else {
+            let url = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(url)
+            file.breakpointRules.append(rule)
+            file.isBreakpointEnabled = true
+            try file.write(to: url)
+        }
+        RulesEnvelope.emit(tool: "breakpoint", action: "create", data: BreakpointJSON.object(rule))
+    }
+
+    private static func updateBreakpoint(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "breakpoint", action: "update", code: "invalid_input", message: "update needs a rule id")
+        }
+        let path = RuleCommand.resolveRulesFile(arguments)
+        let snapshot = try await breakpointSnapshot(arguments)
+        guard var rule = snapshot.rules.first(where: { $0.id == id }) else {
+            RulesEnvelope.fail(tool: "breakpoint", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+        }
+        if let input = arguments.value("input") {
+            try BreakpointJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        try applyBreakpointFlags(arguments, to: &rule)
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.update, breakpointRule: rule, tool: "breakpoint")?.breakpointRule ?? rule
+        } else {
+            var file = try RuleCommand.loadRulesFile(path)
+            guard let index = file.breakpointRules.firstIndex(where: { $0.id == id }) else {
+                RulesEnvelope.fail(tool: "breakpoint", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+            }
+            file.breakpointRules[index] = rule
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "breakpoint", action: "update", data: BreakpointJSON.object(rule))
+    }
+
+    private static func deleteBreakpoint(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "breakpoint", action: "delete", code: "invalid_input", message: "delete needs a rule id")
+        }
+        if RuleCommand.appOwned(for: arguments) {
+            _ = try await RuleCommand.deliver(
+                .remove, target: RuleCommand.Selector(id: id, name: nil, url: nil), tool: "breakpoint"
+            )
+        } else {
+            let path = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(path)
+            file.breakpointRules.removeAll { $0.id == id }
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "breakpoint", action: "delete", data: ["id": id.uuidString])
+    }
+
+    private static func setBreakpointEnabled(_ arguments: Arguments, enabled: Bool) async throws {
+        if let id = idArgument(arguments) {
+            if RuleCommand.appOwned(for: arguments) {
+                _ = try await RuleCommand.deliver(
+                    enabled ? .enable : .disable,
+                    target: RuleCommand.Selector(id: id, name: nil, url: nil),
+                    tool: "breakpoint"
+                )
+            } else {
+                let path = RuleCommand.resolveRulesFile(arguments)
+                var file = try RuleCommand.loadRulesFile(path)
+                guard let index = file.breakpointRules.firstIndex(where: { $0.id == id }) else {
+                    RulesEnvelope.fail(tool: "breakpoint", action: enabled ? "enable" : "disable", code: "not_found", message: "no rule with id \(id.uuidString)")
+                }
+                file.breakpointRules[index].isEnabled = enabled
+                try file.write(to: path)
+            }
+            RulesEnvelope.emit(tool: "breakpoint", action: enabled ? "enable" : "disable", data: ["id": id.uuidString, "enabled": enabled])
+            return
+        }
+        try await setToolSwitch(fileTool: "breakpoint", enabled: enabled, arguments: arguments)
+        RulesEnvelope.emit(tool: "breakpoint", action: enabled ? "enable" : "disable", data: ["enabled": enabled])
+    }
+
+    private static func applyBreakpointFlags(_ arguments: Arguments, to rule: inout BreakpointRule) throws {
+        if let name = arguments.value("name") { rule.name = name }
+        if let method = arguments.value("method") { rule.method = MethodMatch(method) }
+        if let match = arguments.value("match") {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let enabled = try boolValue(arguments, "enabled") { rule.isEnabled = enabled }
+        if let include = try boolValue(arguments, "include-subpaths") { rule.includePath = include }
+        if let req = try boolValue(arguments, "request") ?? boolValue(arguments, "break-on-request") {
+            rule.breakOnRequest = req
+        }
+        if let resp = try boolValue(arguments, "response") ?? boolValue(arguments, "break-on-response") {
+            rule.breakOnResponse = resp
+        }
+    }
+
     // MARK: - SSL Proxying
 
     private static func sslProxying(action: String, arguments: Arguments) async throws {        switch action {
@@ -1594,6 +1767,7 @@ enum RulesCommand {
             case "reverse-proxy": file.isInletEnabled = enabled
             case "dns-spoofing": file.isDnsSpoofingEnabled = enabled
             case "scripting": file.isScriptingEnabled = enabled
+            case "breakpoint": file.isBreakpointEnabled = enabled
             case "throttling": file.isThrottlingEnabled = enabled
             default: file.isSSLProxyingEnabled = enabled
             }

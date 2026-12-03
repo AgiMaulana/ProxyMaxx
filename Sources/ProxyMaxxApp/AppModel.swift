@@ -440,6 +440,10 @@ final class AppModel: ObservableObject {
     @Published var showThrottlingWindow = false
     /// The Scripting window: JavaScript rules over matched requests and responses.
     @Published var showScriptingWindow = false
+    /// The Breakpoint window: held exchanges and breakpoint rules.
+    @Published var showBreakpointWindow = false
+    /// Exchanges currently paused at a breakpoint rule.
+    @Published private(set) var pendingBreakpoints: [BreakpointPauseSnapshot] = []
     /// The Diff window, with the flow the table handed over as its left side.
     @Published var showDiffWindow = false
     @Published var diffSeed: Flow?
@@ -715,6 +719,12 @@ final class AppModel: ObservableObject {
             engine.sslProxyingPolicy = ruleStore.effectivePolicy
             engine.mapLocalRules = ruleStore.effectiveMapLocalRules
             engine.scriptRules = ruleStore.effectiveScriptRules
+            engine.breakpointRules = ruleStore.effectiveBreakpointRules
+            engine.breakpoints.onChange = { [weak self] snapshots in
+                Task { @MainActor [weak self] in
+                    self?.pendingBreakpoints = snapshots
+                }
+            }
             engine.onEvent = { [weak self] event in
                 guard let self else { return }
                 switch event {
@@ -767,6 +777,7 @@ final class AppModel: ObservableObject {
     func stop() {
         engine?.stop()
         engine = nil
+        pendingBreakpoints = []
         stopIngestDrainLoop()
         flushIngestBuffer()
         flushDiagnostics()
@@ -801,6 +812,54 @@ final class AppModel: ObservableObject {
         engine?.dnsRules = ruleStore.effectiveDnsRules
         engine?.throttlingRules = ruleStore.effectiveThrottlingRules
         engine?.scriptRules = ruleStore.effectiveScriptRules
+        engine?.breakpointRules = ruleStore.effectiveBreakpointRules
+    }
+
+    @discardableResult
+    func resumeBreakpoint(id: UUID, editedRequest: HTTPRequest? = nil, editedResponse: HTTPResponse? = nil) -> Bool {
+        engine?.breakpoints.resume(id: id, editedRequest: editedRequest, editedResponse: editedResponse) ?? false
+    }
+
+    @discardableResult
+    func respondBreakpoint(id: UUID, with response: HTTPResponse) -> Bool {
+        engine?.breakpoints.respond(id: id, with: response) ?? false
+    }
+
+    @discardableResult
+    func abortBreakpoint(id: UUID) -> Bool {
+        engine?.breakpoints.abort(id: id) ?? false
+    }
+
+    func resumeAllBreakpoints() {
+        engine?.breakpoints.resumeAll()
+    }
+
+    func abortAllBreakpoints() {
+        engine?.breakpoints.abortAll()
+    }
+
+    /// Create a Breakpoint rule targeting `flow`'s URL and method and open the Breakpoint sheet.
+    func addBreakpointForFlow(_ flow: Flow) {
+        let cleanedURL = flow.url
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+        let parsedURL = URL(string: flow.url)
+        let path = parsedURL?.path ?? ""
+        let host = parsedURL?.host ?? ""
+        let ruleName = path.isEmpty || path == "/" ? host : path
+        let rule = BreakpointRule(
+            name: ruleName.isEmpty ? cleanedURL : ruleName,
+            method: MethodMatch(flow.method),
+            url: cleanedURL,
+            matchStyle: .wildcard,
+            includePath: true,
+            breakOnRequest: true,
+            breakOnResponse: true
+        )
+        ruleStore.isBreakpointEnabled = true
+        ruleStore.addBreakpointRule(rule)
+        applyRules()
+        showBreakpointWindow = true
     }
 
     func mapFlowToMapLocal(_ flow: Flow) {
@@ -1823,7 +1882,7 @@ final class AppModel: ObservableObject {
         commandConsumerTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 self?.consumeCommandRequests()
-                try? await Task.sleep(for: .milliseconds(1200))
+                try? await Task.sleep(for: .milliseconds(400))
             }
         }
     }
@@ -1905,6 +1964,11 @@ final class AppModel: ObservableObject {
                 ruleStore.addScriptRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, scriptRule: rule)
             }
+            // A rule carried in `breakpointRule` belongs to the Breakpoint list.
+            if let rule = message.breakpointRule, message.tool == "breakpoint" {
+                ruleStore.addBreakpointRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, breakpointRule: rule)
+            }
             // A rule carried in `mapRemoteRule` belongs to the Map Remote list.
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 ruleStore.addMapRemoteRule(rule)
@@ -1948,6 +2012,13 @@ final class AppModel: ObservableObject {
                 }
                 ruleStore.updateScriptRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, scriptRule: rule)
+            }
+            if let rule = message.breakpointRule, message.tool == "breakpoint" {
+                guard ruleStore.breakpointRules.contains(where: { $0.id == rule.id }) else {
+                    return fail("no rule with id \(rule.id.uuidString)")
+                }
+                ruleStore.updateBreakpointRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, breakpointRule: rule)
             }
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 guard ruleStore.mapRemoteRules.contains(where: { $0.id == rule.id }) else {
@@ -1993,6 +2064,12 @@ final class AppModel: ObservableObject {
                 let ids = Set(matchingScriptIndices(message).map { ruleStore.scriptRules[$0].id })
                 guard !ids.isEmpty else { return fail("no rule matches the selector") }
                 ruleStore.removeScriptRules(ids: ids)
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
+            if message.tool == "breakpoint" {
+                let ids = Set(matchingBreakpointIndices(message).map { ruleStore.breakpointRules[$0].id })
+                guard !ids.isEmpty else { return fail("no rule matches the selector") }
+                ruleStore.removeBreakpointRules(ids: ids)
                 return CommandIPC.Result(id: message.id, ok: true)
             }
             if message.tool == "map-remote" {
@@ -2046,6 +2123,16 @@ final class AppModel: ObservableObject {
                     var rule = ruleStore.scriptRules[index]
                     rule.isEnabled = enabled
                     ruleStore.updateScriptRule(rule)
+                }
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
+            if message.tool == "breakpoint" {
+                let indices = matchingBreakpointIndices(message)
+                guard !indices.isEmpty else { return fail("no rule matches the selector") }
+                for index in indices {
+                    var rule = ruleStore.breakpointRules[index]
+                    rule.isEnabled = enabled
+                    ruleStore.updateBreakpointRule(rule)
                 }
                 return CommandIPC.Result(id: message.id, ok: true)
             }
@@ -2119,6 +2206,8 @@ final class AppModel: ObservableObject {
                 ruleStore.isThrottlingEnabled = enabled
             case "scripting":
                 ruleStore.isScriptingEnabled = enabled
+            case "breakpoint":
+                ruleStore.isBreakpointEnabled = enabled
             default:
                 return fail("this build has no tool named '\(tool)'")
             }
@@ -2204,6 +2293,13 @@ final class AppModel: ObservableObject {
             if message.tool == "scripting" {
                 return CommandIPC.Result(id: message.id, ok: true, scriptRules: ruleStore.scriptRules)
             }
+            if message.tool == "breakpoint" {
+                return CommandIPC.Result(
+                    id: message.id, ok: true,
+                    breakpointRules: ruleStore.breakpointRules,
+                    isBreakpointEnabled: ruleStore.isBreakpointEnabled
+                )
+            }
             if let list = blockList(message.tool) {
                 return CommandIPC.Result(id: message.id, ok: true, blockRules: ruleStore.blockRules(list))
             }
@@ -2212,6 +2308,57 @@ final class AppModel: ObservableObject {
                 bundles: ruleStore.mapLocalBundles, rules: ruleStore.mapLocalRules,
                 isMapLocalEnabled: ruleStore.isMapLocalEnabled
             )
+        case .breakpointList:
+            return CommandIPC.Result(
+                id: message.id, ok: true,
+                breakpointPauses: engine?.breakpoints.pendingSnapshots() ?? []
+            )
+        case .breakpointGet:
+            guard let targetID = message.targetID, let id = UUID(uuidString: targetID) else {
+                return fail("breakpointGet needs a valid targetID")
+            }
+            guard let snapshot = engine?.breakpoints.snapshot(id: id) else {
+                return fail("no paused exchange with id \(targetID)")
+            }
+            return CommandIPC.Result(id: message.id, ok: true, breakpointPause: snapshot)
+        case .breakpointResume:
+            guard let targetID = message.targetID, let id = UUID(uuidString: targetID) else {
+                return fail("breakpointResume needs a valid targetID")
+            }
+            guard let engine,
+                  engine.breakpoints.resume(id: id, editedRequest: message.editedRequest, editedResponse: message.editedResponse)
+            else {
+                return fail("no paused exchange with id \(targetID)")
+            }
+            return CommandIPC.Result(id: message.id, ok: true)
+        case .breakpointRespond:
+            guard let targetID = message.targetID, let id = UUID(uuidString: targetID),
+                  let response = message.editedResponse
+            else {
+                return fail("breakpointRespond needs a valid targetID and response")
+            }
+            guard let engine, engine.breakpoints.respond(id: id, with: response) else {
+                return fail("no paused exchange with id \(targetID)")
+            }
+            return CommandIPC.Result(id: message.id, ok: true)
+        case .breakpointAbort:
+            guard let targetID = message.targetID, let id = UUID(uuidString: targetID) else {
+                return fail("breakpointAbort needs a valid targetID")
+            }
+            guard let engine, engine.breakpoints.abort(id: id) else {
+                return fail("no paused exchange with id \(targetID)")
+            }
+            return CommandIPC.Result(id: message.id, ok: true)
+        }
+    }
+
+    private func matchingBreakpointIndices(_ message: CommandIPC.Message) -> [Int] {
+        ruleStore.breakpointRules.indices.filter { index in
+            let rule = ruleStore.breakpointRules[index]
+            if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
+            if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            if let url = message.targetURL, rule.url.caseInsensitiveCompare(url) == .orderedSame { return true }
+            return false
         }
     }
 

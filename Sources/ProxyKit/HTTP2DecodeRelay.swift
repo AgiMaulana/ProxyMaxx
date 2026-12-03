@@ -56,8 +56,15 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         /// The scripting rule this stream matched, if any. Its request script already ran;
         /// its response script runs once the origin's response is complete.
         var scriptRule: ScriptRule?
-        /// A response script matched: the origin's frames are held here instead of being
-        /// relayed, and the edited response is written when the stream ends.
+        /// The breakpoint rule this stream matched, if any.
+        var breakpointRule: BreakpointRule?
+        /// Active breakpoint pause ID for this stream, cancelled on reset/close.
+        var activeBreakpointID: UUID?
+        /// True while the stream is buffering request frames for a request breakpoint.
+        var isBreakpointedRequest = false
+        var bufferedRequestFrames: [HTTP2Frame] = []
+        /// A response script or response breakpoint matched: the origin's frames are held
+        /// here instead of being relayed, and the edited response is written when ready.
         var holdsResponse = false
         var heldStatus: Int?
         var heldHeaders = FlowKit.HTTPHeaders()
@@ -95,6 +102,12 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     private let scriptRequest: ((HTTPRequest) -> ProxyEngine.ScriptDecision?)?
     /// Runs the matched response script over the whole response.
     private let scriptResponse: ((ScriptRule, HTTPRequest, HTTPResponse) -> HTTPResponse)?
+    /// Matches a breakpoint rule for a request, if breakpoints are active.
+    private let breakpointMatch: ((HTTPRequest) -> BreakpointRule?)?
+    private let breakpoints: BreakpointController?
+    /// Highest client stream ID already forwarded onto the origin h2 leg, used to avoid
+    /// violating RFC 7540 ascending stream-ID order when resuming a paused stream.
+    private var highestOriginStreamID: HTTP2StreamID = 0
     private let onDiagnostic: ((String) -> Void)?
     /// Resolves the Network Throttling profile for a stream's request. Only the remapped
     /// path can act on it here: those streams relay through an h1 upstream, where their
@@ -142,6 +155,8 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         throttle: ((HTTPRequest) -> ThrottlingResolution?)? = nil,
         scriptRequest: ((HTTPRequest) -> ProxyEngine.ScriptDecision?)? = nil,
         scriptResponse: ((ScriptRule, HTTPRequest, HTTPResponse) -> HTTPResponse)? = nil,
+        breakpointMatch: ((HTTPRequest) -> BreakpointRule?)? = nil,
+        breakpoints: BreakpointController? = nil,
         dialUpstream: ((
             _ target: ResolvedTarget,
             _ initializer: @escaping (Channel) -> EventLoopFuture<Void>
@@ -159,6 +174,8 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         self.throttle = throttle
         self.scriptRequest = scriptRequest
         self.scriptResponse = scriptResponse
+        self.breakpointMatch = breakpointMatch
+        self.breakpoints = breakpoints
         self.dialUpstream = dialUpstream
         self.onDiagnostic = onDiagnostic
         self.onEmit = onEmit
@@ -196,27 +213,37 @@ final class HTTP2StreamCapture: @unchecked Sendable {
             lock.lock()
             withOpenStream(frame.streamID) { stream in
                 stream.recorder.appendRequestBody(bytes)
-                // A remapped stream's own dial replays the whole request, so its body is
-                // kept here — the END_STREAM frame's bytes included, since a POST body
-                // often arrives in one DATA frame that closes the request. Every other
-                // stream needs no copy: the tunnel's origin leg carries its bytes.
-                if stream.isRemapped {
+                // A remapped or breakpointed stream keeps its body so it can be edited
+                // or replayed on its own upstream dial.
+                if stream.isRemapped || stream.isBreakpointedRequest {
                     stream.body.append(bytes)
                 }
+                if stream.isBreakpointedRequest {
+                    stream.bufferedRequestFrames.append(frame)
+                }
             }
-            let fire = data.endStream && streams[frame.streamID]?.isRemapped == true
+            let fireBreakpoint = data.endStream && streams[frame.streamID]?.isBreakpointedRequest == true
+            let fire = data.endStream && streams[frame.streamID]?.isRemapped == true && !fireBreakpoint
             lock.unlock()
+            if fireBreakpoint {
+                pauseRequestBreakpoint(frame.streamID)
+            }
             if fire {
                 startRemappedUpstream(frame.streamID)
             }
         case .rstStream:
-            lock.lock(); defer { lock.unlock() }
+            lock.lock()
+            let pauseID = streams[frame.streamID]?.activeBreakpointID
             withOpenStream(frame.streamID) { stream in
                 stream.recorder.fail("h2 stream reset by client")
                 stream.isComplete = true
                 stream.upstream?.close(promise: nil)
             }
             evictIfComplete(frame.streamID)
+            lock.unlock()
+            if let pauseID {
+                breakpoints?.cancel(id: pauseID)
+            }
         case .goAway(let goAway):
             // The client is shutting down the connection: it will not process anything
             // above `lastStreamID`. Those streams can never finish now, so they are
@@ -238,11 +265,10 @@ final class HTTP2StreamCapture: @unchecked Sendable {
             if streams[frame.streamID]?.holdsResponse == true {
                 streams[frame.streamID]?.heldBody.append(Self.bodyBytes(data.data))
                 if data.endStream {
-                    streams[frame.streamID]?.isComplete = true
                     finishScripted = true
                 }
                 lock.unlock()
-                if finishScripted { finishScriptedResponse(frame.streamID) }
+                if finishScripted { finishHeldResponse(frame.streamID) }
                 return
             }
             withOpenStream(frame.streamID) { stream in
@@ -277,9 +303,13 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// Cleanly finished streams are untouched, so a tunnel that ends after a whole
     /// exchange does not grow a spurious error.
     func connectionEnded(_ reason: String) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        var pauseIDs: [UUID] = []
         for (_, stream) in streams where !stream.isComplete {
             stream.recorder.fail(reason)
+            if let pauseID = stream.activeBreakpointID {
+                pauseIDs.append(pauseID)
+            }
         }
         for (_, stream) in streams {
             stream.upstream?.close(promise: nil)
@@ -287,6 +317,10 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         streams.removeAll()
         locallyServedStreamIDs.removeAll()
         swallowsRemappedStreams.removeAll()
+        lock.unlock()
+        for pauseID in pauseIDs {
+            breakpoints?.cancel(id: pauseID)
+        }
     }
 
     // MARK: - Stream bookkeeping
@@ -295,11 +329,19 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     /// GOAWAY sender refuses can neither finish nor carry more traffic, and keeping its
     /// recorder alive would only leak it until the connection dies.
     private func failStreamsAbove(_ lastStreamID: HTTP2StreamID, reason: String) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        var pauseIDs: [UUID] = []
         for (streamID, stream) in streams where streamID > lastStreamID {
             stream.recorder.fail(reason)
             stream.upstream?.close(promise: nil)
+            if let pauseID = stream.activeBreakpointID {
+                pauseIDs.append(pauseID)
+            }
             streams.removeValue(forKey: streamID)
+        }
+        lock.unlock()
+        for pauseID in pauseIDs {
+            breakpoints?.cancel(id: pauseID)
         }
     }
 
@@ -339,15 +381,24 @@ final class HTTP2StreamCapture: @unchecked Sendable {
     }
 
     private func observeClientHeaders(_ streamID: HTTP2StreamID, _ headers: HTTP2Frame.FramePayload.Headers) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
 
         if var stream = streams[streamID], stream.sawRequestHeaders {
             // Trailers: fold into the captured request headers.
             stream.recorder.appendRequestTrailers(FlowKit.HTTPHeaders(hpack: headers.headers))
+            if stream.isBreakpointedRequest {
+                stream.bufferedRequestFrames.append(HTTP2Frame(streamID: streamID, payload: .headers(headers)))
+            }
+            let fireBreakpoint = headers.endStream && stream.isBreakpointedRequest
             streams[streamID] = stream
+            lock.unlock()
+            if fireBreakpoint {
+                pauseRequestBreakpoint(streamID)
+            }
             return
         }
 
+        var pauseAtEnd = false
         if streams[streamID] == nil {
             let request = Self.makeRequest(from: headers.headers, target: target)
             var timing = FlowTiming()
@@ -404,8 +455,27 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                 // make that write skip its own response.
                 stream.sawRequestHeaders = true
                 streams[streamID] = stream
+                lock.unlock()
                 return
             }
+
+            // Breakpoint evaluation: if request breakpoint is armed, buffer frames and
+            // defer verdict resolution until the breakpoint resumes.
+            let bpRule = breakpointMatch?(effectiveRequest)
+            stream.breakpointRule = bpRule
+            if let bpRule, bpRule.breakOnRequest, breakpoints != nil {
+                stream.isBreakpointedRequest = true
+                stream.bufferedRequestFrames.append(HTTP2Frame(streamID: streamID, payload: .headers(headers)))
+                stream.sawRequestHeaders = true
+                streams[streamID] = stream
+                pauseAtEnd = headers.endStream
+                lock.unlock()
+                if pauseAtEnd {
+                    pauseRequestBreakpoint(streamID)
+                }
+                return
+            }
+
             if let verdict = resolution?(effectiveRequest) {
                 switch verdict {
                 case .served(let resolution):
@@ -450,6 +520,9 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                     onDiagnostic?("rule \"\(ruleName)\" skipped: \(reason)")
                 }
             }
+            if !stream.isLocallyServed && !stream.isRemapped {
+                highestOriginStreamID = max(highestOriginStreamID, streamID)
+            }
             streams[streamID] = stream
         }
 
@@ -461,22 +534,21 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         // A request that carries its whole body in HEADERS (the common GET) has nothing
         // to wait for; a remapped stream dials now that its headers are known. A request
         // with DATA waits for END_STREAM, which `observeClientFrame` fires.
-        if headers.endStream, streams[streamID]?.isRemapped == true {
+        let shouldStartRemap = headers.endStream && streams[streamID]?.isRemapped == true
+        lock.unlock()
+        if shouldStartRemap {
             startRemappedUpstreamLocked(streamID)
         }
     }
 
     /// Whether a client-leg frame crosses to the origin. The frames of a locally
-    /// served stream stay on this side — the request must never reach the origin — both
-    /// while the stream is live and after it completed, when the entry itself is gone.
-    /// A remapped stream is the same case for the same reason: its own dial owns the
-    /// exchange, so the tunnel's origin must never see it.
+    /// served, remapped, or breakpoint-paused stream stay on this side.
     func shouldRelayClientFrame(_ frame: HTTP2Frame) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if locallyServedStreamIDs.contains(frame.streamID) { return false }
         if swallowsRemappedStreams.contains(frame.streamID) { return false }
         guard let stream = streams[frame.streamID] else { return true }
-        return !stream.isLocallyServed && !stream.isRemapped
+        return !stream.isLocallyServed && !stream.isRemapped && !stream.isBreakpointedRequest
     }
 
     /// Whether an origin-leg frame crosses to the client. Server-initiated streams
@@ -491,68 +563,287 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         return streams[frame.streamID]?.holdsResponse != true
     }
 
-    /// Run the response script over a held response and write the result onto the client
-    /// stream, then retire the stream.
-    ///
-    /// The stream is taken out of `streams` before the script runs, so neither the script
-    /// nor the write re-enters the capture lock, and a late client frame for it is
-    /// swallowed by `locallyServedStreamIDs`.
-    private func finishScriptedResponse(
-        _ streamID: HTTP2StreamID
-    ) {
-        guard let held = takeHeldResponse(streamID) else { return }
-        runScript(held, streamID: streamID)
-    }
+    /// Finalize a held response (scripted and/or breakpointed) and write the result onto
+    /// the client stream, then retire the stream.
+    private func finishHeldResponse(_ streamID: HTTP2StreamID) {
+        lock.lock()
+        guard let stream = streams[streamID], let status = stream.heldStatus else {
+            lock.unlock()
+            return
+        }
+        let scriptRule = stream.scriptRule
+        let bpRule = stream.breakpointRule
+        let request = stream.recorder.current.request
+        var response = HTTPResponse(
+            statusCode: status,
+            httpVersion: "HTTP/2",
+            headers: stream.heldHeaders,
+            body: stream.heldBody
+        )
+        let recorder = stream.recorder
+        let hasScript = (scriptRule?.hasResponseScript == true) && (scriptResponse != nil)
+        let hasBreakpoint = (bpRule?.breakOnResponse == true) && (breakpoints != nil)
 
-    private func runScript(_ held: HeldResponse, streamID: HTTP2StreamID) {
-        let rule = held.rule
-        let request = held.request
-        let original = held.original
-        let recorder = held.recorder
-        guard let transform = scriptResponse else { return }
-        let edited = transform(rule, request, original)
-        recorder.replaceResponse(edited)
+        if !hasBreakpoint {
+            streams.removeValue(forKey: streamID)
+            locallyServedStreamIDs.insert(streamID)
+        }
+        lock.unlock()
+
+        if hasScript, let scriptRule, let transform = scriptResponse {
+            response = transform(scriptRule, request, response)
+        }
+
+        if hasBreakpoint, let bpRule, let breakpoints {
+            recorder.markBreakpointed(bpRule.displayName)
+            let pauseID = breakpoints.pauseResponse(
+                flowID: recorder.id,
+                ruleName: bpRule.displayName,
+                request: request,
+                response: response
+            ) { [weak self] resolution in
+                guard let self else { return }
+                let deliver = {
+                    self.lock.lock()
+                    guard self.streams.removeValue(forKey: streamID) != nil else {
+                        self.lock.unlock()
+                        return
+                    }
+                    self.locallyServedStreamIDs.insert(streamID)
+                    let send = self.sendToClient
+                    self.lock.unlock()
+                    switch resolution {
+                    case .abort:
+                        recorder.fail("Aborted at breakpoint")
+                        send?(HTTP2Frame(streamID: streamID, payload: .rstStream(.cancel)))
+                    case .resumeResponse(let edited), .respond(let edited):
+                        recorder.replaceResponse(edited)
+                        recorder.complete()
+                        self.writeHeldResponse(
+                            streamID,
+                            response: edited,
+                            suppressBody: request.method.caseInsensitiveCompare("HEAD") == .orderedSame
+                        )
+                    default:
+                        recorder.replaceResponse(response)
+                        recorder.complete()
+                        self.writeHeldResponse(
+                            streamID,
+                            response: response,
+                            suppressBody: request.method.caseInsensitiveCompare("HEAD") == .orderedSame
+                        )
+                    }
+                }
+                if let loop = self.clientEventLoop {
+                    loop.execute(deliver)
+                } else {
+                    deliver()
+                }
+            }
+            lock.lock()
+            if var live = streams[streamID], !live.isComplete {
+                live.activeBreakpointID = pauseID
+                streams[streamID] = live
+                lock.unlock()
+            } else {
+                lock.unlock()
+                breakpoints.cancel(id: pauseID)
+            }
+            return
+        }
+
+        recorder.replaceResponse(response)
         recorder.complete()
         writeHeldResponse(
             streamID,
-            response: edited,
+            response: response,
             suppressBody: request.method.caseInsensitiveCompare("HEAD") == .orderedSame
         )
     }
 
-    /// The evicted state of one stream a response script owns, taken under the lock.
-    private struct HeldResponse {
-        let rule: ScriptRule
-        let request: HTTPRequest
-        let original: HTTPResponse
-        let recorder: FlowRecorder
+    /// Pause a request whose frames were buffered off the origin leg, and either replay
+    /// them to the origin, dial an edited/remapped upstream, serve a mock, or abort.
+    private func pauseRequestBreakpoint(_ streamID: HTTP2StreamID) {
+        lock.lock()
+        guard let stream = streams[streamID], !stream.isComplete,
+              let bpRule = stream.breakpointRule, let breakpoints
+        else {
+            lock.unlock()
+            return
+        }
+        var fullRequest = stream.recorder.current.request
+        fullRequest.body = stream.body
+        let recorder = stream.recorder
+        lock.unlock()
+
+        recorder.markBreakpointed(bpRule.displayName)
+        let pauseID = breakpoints.pauseRequest(
+            flowID: recorder.id,
+            ruleName: bpRule.displayName,
+            request: fullRequest
+        ) { [weak self] resolution in
+            guard let self else { return }
+            let apply = {
+                self.resolveRequestBreakpoint(
+                    streamID: streamID,
+                    originalRequest: fullRequest,
+                    bpRule: bpRule,
+                    resolution: resolution
+                )
+            }
+            if let loop = self.clientEventLoop {
+                loop.execute(apply)
+            } else {
+                apply()
+            }
+        }
+
+        lock.lock()
+        if var live = streams[streamID], !live.isComplete {
+            live.activeBreakpointID = pauseID
+            streams[streamID] = live
+            lock.unlock()
+        } else {
+            lock.unlock()
+            breakpoints.cancel(id: pauseID)
+        }
     }
 
-    /// Take a completed held stream out of the capture, ready for its script.
-    ///
-    /// Returns nil when the response is not held, which is every stream without a
-    /// response script.
-    private func takeHeldResponse(_ streamID: HTTP2StreamID) -> HeldResponse? {
+    private func resolveRequestBreakpoint(
+        streamID: HTTP2StreamID,
+        originalRequest: HTTPRequest,
+        bpRule: BreakpointRule,
+        resolution: BreakpointResolution
+    ) {
         lock.lock()
-        defer { lock.unlock() }
-        guard let stream = streams[streamID], let rule = stream.scriptRule,
-              let status = stream.heldStatus
-        else { return nil }
-        let held = HeldResponse(
-            rule: rule,
-            request: stream.recorder.current.request,
-            original: HTTPResponse(
-                statusCode: status,
-                httpVersion: "HTTP/2",
-                headers: stream.heldHeaders,
-                body: stream.heldBody
-            ),
-            recorder: stream.recorder
-        )
-        // The stream is answered here, so its late frames must stay on this side.
-        streams.removeValue(forKey: streamID)
-        locallyServedStreamIDs.insert(streamID)
-        return held
+        guard var stream = streams[streamID], !stream.isComplete else {
+            lock.unlock()
+            return
+        }
+        stream.activeBreakpointID = nil
+        let recorder = stream.recorder
+
+        switch resolution {
+        case .abort:
+            streams.removeValue(forKey: streamID)
+            locallyServedStreamIDs.insert(streamID)
+            let send = sendToClient
+            lock.unlock()
+            recorder.fail("Aborted at breakpoint")
+            send?(HTTP2Frame(streamID: streamID, payload: .rstStream(.cancel)))
+
+        case .respond(let mock):
+            stream.isBreakpointedRequest = false
+            stream.isLocallyServed = true
+            stream.bufferedRequestFrames.removeAll()
+            streams[streamID] = stream
+            lock.unlock()
+            recorder.recordBreakpointedResponse(mock, source: bpRule.displayName)
+            writeSynthesizedResponse(
+                streamID,
+                response: mock,
+                source: bpRule.displayName,
+                delay: 0,
+                blocked: false,
+                recordsLocally: false,
+                send: { [weak self] frame in self?.sendToClient?(frame) }
+            )
+
+        case .resumeRequest(let edited):
+            let wasEdited = edited != originalRequest
+            stream.isBreakpointedRequest = false
+            let buffered = stream.bufferedRequestFrames
+            stream.bufferedRequestFrames.removeAll()
+            if wasEdited {
+                stream.body = edited.body
+            }
+            streams[streamID] = stream
+            lock.unlock()
+
+            if wasEdited {
+                recorder.replaceRequest(edited)
+            }
+
+            // Re-evaluate verdicts against the (possibly edited) request.
+            if let verdict = self.resolution?(edited) {
+                switch verdict {
+                case .served(let res):
+                    lock.lock()
+                    streams[streamID]?.isLocallyServed = true
+                    lock.unlock()
+                    scheduleLocalServe(streamID, response: res.response, source: res.sourceDescription, delay: res.delay)
+                    return
+                case .blocked(let res):
+                    lock.lock()
+                    streams[streamID]?.isLocallyServed = true
+                    lock.unlock()
+                    scheduleBlockedServe(streamID, response: res.response, source: res.sourceDescription)
+                    return
+                case .remapped(let res):
+                    if dialUpstream != nil, sendToClient != nil, clientEventLoop != nil {
+                        recorder.markRemapped(res)
+                        lock.lock()
+                        streams[streamID]?.isRemapped = true
+                        streams[streamID]?.keepsOriginalHost = res.keepsOriginalHost
+                        streams[streamID]?.breakpointRule = breakpointMatch?(edited) ?? bpRule
+                        streams[streamID]?.remapTarget = ResolvedTarget(
+                            scheme: res.targetScheme,
+                            host: res.targetHost,
+                            port: res.targetPort,
+                            path: res.targetPath,
+                            isIntercepted: isIntercepted
+                        )
+                        lock.unlock()
+                        startRemappedUpstream(streamID)
+                        return
+                    }
+                case .unusable(let ruleName, let reason):
+                    onDiagnostic?("rule \"\(ruleName)\" skipped: \(reason)")
+                }
+            }
+
+            lock.lock()
+            let updatedRule = breakpointMatch?(edited) ?? bpRule
+            streams[streamID]?.breakpointRule = updatedRule
+            let canRelayNative = !wasEdited && streamID > highestOriginStreamID && sendToOrigin != nil
+            if canRelayNative {
+                highestOriginStreamID = streamID
+                let originSend = sendToOrigin
+                lock.unlock()
+                for frame in buffered {
+                    originSend?(frame)
+                }
+            } else if dialUpstream != nil, sendToClient != nil, clientEventLoop != nil {
+                streams[streamID]?.isRemapped = true
+                streams[streamID]?.keepsOriginalHost = true
+                streams[streamID]?.remapTarget = ResolvedTarget(
+                    scheme: edited.scheme,
+                    host: edited.host,
+                    port: edited.port,
+                    path: edited.path,
+                    isIntercepted: isIntercepted
+                )
+                lock.unlock()
+                startRemappedUpstream(streamID)
+            } else {
+                let originSend = sendToOrigin
+                lock.unlock()
+                for frame in buffered {
+                    originSend?(frame)
+                }
+            }
+
+        default:
+            stream.isBreakpointedRequest = false
+            let buffered = stream.bufferedRequestFrames
+            stream.bufferedRequestFrames.removeAll()
+            streams[streamID] = stream
+            let originSend = sendToOrigin
+            lock.unlock()
+            for frame in buffered {
+                originSend?(frame)
+            }
+        }
     }
 
     private func observeOriginHeaders(_ streamID: HTTP2StreamID, _ headers: HTTP2Frame.FramePayload.Headers) {
@@ -562,8 +853,9 @@ final class HTTP2StreamCapture: @unchecked Sendable {
             return
         }
 
-        if let rule = stream.scriptRule, rule.hasResponseScript, scriptResponse != nil,
-           !stream.sawResponseHeaders {
+        let hasScript = (stream.scriptRule?.hasResponseScript == true) && (scriptResponse != nil)
+        let hasBreakpoint = (stream.breakpointRule?.breakOnResponse == true) && (breakpoints != nil)
+        if (hasScript || hasBreakpoint), !stream.sawResponseHeaders {
             guard let statusCode = Self.status(from: headers.headers) else {
                 stream.recorder.fail("h2 response without a :status pseudo-header")
                 stream.isComplete = true
@@ -576,11 +868,9 @@ final class HTTP2StreamCapture: @unchecked Sendable {
             stream.heldHeaders = FlowKit.HTTPHeaders(hpack: headers.headers)
             stream.sawResponseHeaders = true
             streams[streamID] = stream
-            // A HEADERS that ends the stream carries the whole response; the script runs
-            // after the lock is released, because its write takes the lock again.
             let ended = headers.endStream
             lock.unlock()
-            if ended { finishScriptedResponse(streamID) }
+            if ended { finishHeldResponse(streamID) }
             return
         }
 
@@ -826,6 +1116,7 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         let recorder = stream.recorder
         let request = recorder.current.request
         let throttle = stream.throttle
+        let breakpointRule = stream.breakpointRule
         let clientChannel = self.clientChannel
         streams[streamID] = stream
         lock.unlock()
@@ -840,6 +1131,10 @@ final class HTTP2StreamCapture: @unchecked Sendable {
         var headers = request.headers
         headers.remove(name: "Proxy-Connection")
         if !keepsOriginalHost { headers["Host"] = target.hostHeader }
+        if !body.isEmpty || headers["Content-Length"] != nil {
+            headers.remove(name: "Transfer-Encoding")
+            headers["Content-Length"] = "\(body.count)"
+        }
         head.headers = headers.nio
 
         dial(target) { upstreamChannel in
@@ -861,6 +1156,9 @@ final class HTTP2StreamCapture: @unchecked Sendable {
                         engine: nil,
                         host: target.host,
                         throttle: throttle,
+                        breakpointRule: breakpointRule,
+                        requestForBreakpoint: request,
+                        breakpoints: self.breakpoints,
                         onEnded: { [weak self] in
                             clientChannel.eventLoop.execute { self?.retireRemapped(streamID) }
                         }

@@ -65,6 +65,11 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         /// The Network Throttling profile that matched this stream, if any. Applied by
         /// `UpstreamH1ToH2Relay` as it turns the h1 response into DATA frames.
         var throttle: ThrottlingResolution?
+        /// The breakpoint rule that matched this stream, if any.
+        var breakpointRule: BreakpointRule?
+        /// Active breakpoint pause ID, cancelled if the stream resets or closes.
+        var activeBreakpointID: UUID?
+        var didPassRequestBreakpoint = false
 
         init(recorder: FlowRecorder?, resolved: ResolvedTarget?) {
             self.recorder = recorder
@@ -295,20 +300,24 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         // Throttling is orthogonal to the verdict: it is resolved beside it, so a locally
         // served or blocked answer is never paced and a forwarded one always is.
         stream.throttle = engine.throttleResolution(for: request)
-        if let verdict = engine.resolution(for: request) {
-            switch verdict {
-            case .served(let resolution):
-                stream.isLocallyServed = true
-                scheduleLocalServe(streamID, response: resolution.response, source: resolution.sourceDescription, delay: resolution.delay, recorder: recorder)
-            case .remapped(let resolution):
-                recorder.markRemapped(resolution)
-                stream.resolved = HTTPForwardHandler.remappedTarget(resolution, fallback: resolved)
-                stream.keepsOriginalHost = resolution.keepsOriginalHost
-            case .blocked(let resolution):
-                stream.isLocallyServed = true
-                scheduleBlockedServe(streamID, response: resolution.response, source: resolution.sourceDescription, recorder: recorder)
-            case .unusable(let ruleName, let reason):
-                engine.emit(.diagnostic("rule \"\(ruleName)\" skipped: \(reason)"))
+        let bpRule = engine.breakpointMatch(for: request)
+        stream.breakpointRule = bpRule
+        if bpRule?.breakOnRequest != true {
+            if let verdict = engine.resolution(for: request) {
+                switch verdict {
+                case .served(let resolution):
+                    stream.isLocallyServed = true
+                    scheduleLocalServe(streamID, response: resolution.response, source: resolution.sourceDescription, delay: resolution.delay, recorder: recorder)
+                case .remapped(let resolution):
+                    recorder.markRemapped(resolution)
+                    stream.resolved = HTTPForwardHandler.remappedTarget(resolution, fallback: resolved)
+                    stream.keepsOriginalHost = resolution.keepsOriginalHost
+                case .blocked(let resolution):
+                    stream.isLocallyServed = true
+                    scheduleBlockedServe(streamID, response: resolution.response, source: resolution.sourceDescription, recorder: recorder)
+                case .unusable(let ruleName, let reason):
+                    engine.emit(.diagnostic("rule \"\(ruleName)\" skipped: \(reason)"))
+                }
             }
         }
         return stream
@@ -321,10 +330,34 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
     /// path buffers before dialing.
     private func forwardRequest(streamID: HTTP2StreamID) {
         guard let engine, let channel = clientChannel,
-              let stream = streams[streamID], !stream.isDead, !stream.isLocallyServed, !stream.isTunnel,
+              var stream = streams[streamID], !stream.isDead, !stream.isLocallyServed, !stream.isTunnel,
               stream.sawRequestEnd,
               let resolved = stream.resolved, let recorder = stream.recorder
         else { return }
+
+        if let bpRule = stream.breakpointRule, bpRule.breakOnRequest, !stream.didPassRequestBreakpoint {
+            var fullRequest = recorder.current.request
+            fullRequest.body = stream.body
+            recorder.markBreakpointed(bpRule.displayName)
+            let pauseID = engine.breakpoints.pauseRequest(
+                flowID: recorder.id,
+                ruleName: bpRule.displayName,
+                request: fullRequest
+            ) { [weak self] resolution in
+                guard let self else { return }
+                channel.eventLoop.execute {
+                    self.resolveRequestBreakpoint(
+                        streamID: streamID,
+                        originalRequest: fullRequest,
+                        bpRule: bpRule,
+                        resolution: resolution
+                    )
+                }
+            }
+            stream.activeBreakpointID = pauseID
+            streams[streamID] = stream
+            return
+        }
 
         let request = recorder.current.request
         var upstreamHead = HTTPRequestHead(version: .http1_1, method: HTTPMethod(rawValue: request.method), uri: resolved.path)
@@ -333,8 +366,12 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         // the client's `Host` on purpose.
         var upstreamHeaders = request.headers
         if !stream.keepsOriginalHost { upstreamHeaders["Host"] = resolved.hostHeader }
-        upstreamHead.headers = upstreamHeaders.nio
         let body = stream.body
+        if !body.isEmpty || upstreamHeaders["Content-Length"] != nil {
+            upstreamHeaders.remove(name: "Transfer-Encoding")
+            upstreamHeaders["Content-Length"] = "\(body.count)"
+        }
+        upstreamHead.headers = upstreamHeaders.nio
 
         // A DNS Spoofing match changes only the dial address; SNI and the captured
         // request keep naming the host the client asked for.
@@ -366,6 +403,9 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
                             engine: engine,
                             host: resolved.host,
                             throttle: stream.throttle,
+                            breakpointRule: stream.breakpointRule,
+                            requestForBreakpoint: request,
+                            breakpoints: engine.breakpoints,
                             onEnded: { [weak self] in
                                 channel.eventLoop.execute { self?.completeStream(streamID) }
                             }
@@ -399,6 +439,79 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
             engine.emit(.diagnostic("upstream connect failed [\(resolved.host):\(resolved.port)]: \(error)"))
             recorder.fail("\(error)")
             self.respondError(streamID, status: .badGateway, message: "Upstream error: \(error)", reset: false)
+        }
+    }
+
+    private func resolveRequestBreakpoint(
+        streamID: HTTP2StreamID,
+        originalRequest: HTTPRequest,
+        bpRule: BreakpointRule,
+        resolution: BreakpointResolution
+    ) {
+        guard let engine, var stream = streams[streamID], !stream.isDead, let recorder = stream.recorder else { return }
+        stream.activeBreakpointID = nil
+
+        switch resolution {
+        case .abort:
+            streams[streamID] = stream
+            resetStream(streamID, reason: "Aborted at breakpoint", errorCode: .cancel, notify: true)
+
+        case .respond(let mock):
+            stream.isLocallyServed = true
+            streams[streamID] = stream
+            recorder.recordBreakpointedResponse(mock, source: bpRule.displayName)
+            writeSynthesizedResponse(
+                streamID,
+                response: mock,
+                source: bpRule.displayName,
+                delay: 0,
+                blocked: false,
+                recordsLocally: false,
+                recorder: recorder
+            )
+
+        case .resumeRequest(let edited):
+            stream.didPassRequestBreakpoint = true
+            stream.body = edited.body
+            if edited != originalRequest {
+                recorder.replaceRequest(edited)
+                stream.resolved = ResolvedTarget(
+                    scheme: edited.scheme,
+                    host: edited.host,
+                    port: edited.port,
+                    path: edited.path,
+                    isIntercepted: false
+                )
+                stream.throttle = engine.throttleResolution(for: edited)
+                stream.breakpointRule = engine.breakpointMatch(for: edited) ?? bpRule
+            }
+            if let verdict = engine.resolution(for: edited) {
+                switch verdict {
+                case .served(let res):
+                    stream.isLocallyServed = true
+                    streams[streamID] = stream
+                    scheduleLocalServe(streamID, response: res.response, source: res.sourceDescription, delay: res.delay, recorder: recorder)
+                    return
+                case .blocked(let res):
+                    stream.isLocallyServed = true
+                    streams[streamID] = stream
+                    scheduleBlockedServe(streamID, response: res.response, source: res.sourceDescription, recorder: recorder)
+                    return
+                case .remapped(let res):
+                    recorder.markRemapped(res)
+                    stream.resolved = HTTPForwardHandler.remappedTarget(res, fallback: stream.resolved!)
+                    stream.keepsOriginalHost = res.keepsOriginalHost
+                case .unusable(let ruleName, let reason):
+                    engine.emit(.diagnostic("rule \"\(ruleName)\" skipped: \(reason)"))
+                }
+            }
+            streams[streamID] = stream
+            forwardRequest(streamID: streamID)
+
+        default:
+            stream.didPassRequestBreakpoint = true
+            streams[streamID] = stream
+            forwardRequest(streamID: streamID)
         }
     }
 
@@ -523,6 +636,7 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         source: String,
         delay: TimeInterval,
         blocked: Bool,
+        recordsLocally: Bool = true,
         recorder: FlowRecorder
     ) {
         guard let stream = streams[streamID], !stream.isDead else { return }
@@ -555,12 +669,14 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         // The capture records what the client saw, and the client saw h2: the mapped
         // response is tagged `HTTP/2` the way origin responses are (#82), whatever
         // version the mapped file itself carried.
-        var recorded = response
-        recorded.httpVersion = "HTTP/2"
-        if blocked {
-            recorder.recordBlocked(recorded, source: source)
-        } else {
-            recorder.serveLocal(recorded, source: source, delay: delay)
+        if recordsLocally {
+            var recorded = response
+            recorded.httpVersion = "HTTP/2"
+            if blocked {
+                recorder.recordBlocked(recorded, source: source)
+            } else {
+                recorder.serveLocal(recorded, source: source, delay: delay)
+            }
         }
 
         streams.removeValue(forKey: streamID)
@@ -572,6 +688,9 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
     /// response is ever written for it.
     private func clientResetStream(_ streamID: HTTP2StreamID) {
         guard let stream = streams.removeValue(forKey: streamID) else { return }
+        if let pauseID = stream.activeBreakpointID {
+            engine?.breakpoints.cancel(id: pauseID)
+        }
         stream.recorder?.fail("h2 stream reset by client")
         stream.upstream?.close(promise: nil)
     }
@@ -580,6 +699,9 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
     /// or its request was refused — and retire it.
     private func resetStream(_ streamID: HTTP2StreamID, reason: String, errorCode: HTTP2ErrorCode, notify: Bool) {
         guard let stream = streams.removeValue(forKey: streamID) else { return }
+        if let pauseID = stream.activeBreakpointID {
+            engine?.breakpoints.cancel(id: pauseID)
+        }
         stream.recorder?.fail(reason)
         stream.upstream?.close(promise: nil)
         if notify {
@@ -601,6 +723,9 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
         let refused = streams.filter { $0.key > lastStreamID }.map(\.key)
         for streamID in refused {
             guard let stream = streams.removeValue(forKey: streamID) else { continue }
+            if let pauseID = stream.activeBreakpointID {
+                engine?.breakpoints.cancel(id: pauseID)
+            }
             stream.recorder?.fail(reason)
             stream.upstream?.close(promise: nil)
         }
@@ -609,10 +734,13 @@ final class HTTP2ProxyHandler: ChannelInboundHandler {
     private func endConnection(_ reason: String) {
         guard !connectionEnded else { return }
         connectionEnded = true
-        for (_, stream) in streams where !stream.isDead {
-            stream.recorder?.fail(reason)
-        }
         for (_, stream) in streams {
+            if let pauseID = stream.activeBreakpointID {
+                engine?.breakpoints.cancel(id: pauseID)
+            }
+            if !stream.isDead {
+                stream.recorder?.fail(reason)
+            }
             stream.upstream?.close(promise: nil)
         }
         streams.removeAll()
@@ -728,6 +856,13 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
     private var isPacingPending = false
     /// The pending wake-up for a paced write, cancelled if the stream dies first.
     private var scheduledWrite: Scheduled<Void>?
+    /// Response breakpoint state: when set, the response is buffered until `.end` and
+    /// paused before writing HPACK frames to `clientChannel`.
+    private let breakpointRule: BreakpointRule?
+    private let requestForBreakpoint: HTTPRequest?
+    private weak var breakpoints: BreakpointController?
+    private var heldResponseHead: HTTPResponseHead?
+    private var heldResponseBody = Data()
 
     init(
         clientChannel: Channel,
@@ -736,6 +871,9 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
         engine: ProxyEngine?,
         host: String,
         throttle: ThrottlingResolution? = nil,
+        breakpointRule: BreakpointRule? = nil,
+        requestForBreakpoint: HTTPRequest? = nil,
+        breakpoints: BreakpointController? = nil,
         onEnded: @escaping () -> Void
     ) {
         self.clientChannel = clientChannel
@@ -744,7 +882,14 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
         self.engine = engine
         self.host = host
         self.throttle = throttle
+        self.breakpointRule = breakpointRule
+        self.requestForBreakpoint = requestForBreakpoint
+        self.breakpoints = breakpoints
         self.onEnded = onEnded
+    }
+
+    private var holdsResponseForBreakpoint: Bool {
+        breakpointRule?.breakOnResponse == true && breakpoints != nil
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -763,6 +908,11 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
                 headers: FlowKit.HTTPHeaders(nio: head.headers),
                 body: Data()
             ))
+            if holdsResponseForBreakpoint,
+               !FlowRecorder.isStreamingResponse(headers: FlowKit.HTTPHeaders(nio: head.headers)) {
+                heldResponseHead = head
+                return
+            }
             // Connection-scoped h1 framing fields have no place in an h2 header block
             // (RFC 7540 §8.1.2.2); everything else crosses with its h1 spelling
             // lowercased, `Content-Length` included when the upstream declared one.
@@ -777,11 +927,80 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
 
         case .body(let buffer):
             recorder.appendResponseBody(buffer.data)
+            if heldResponseHead != nil {
+                heldResponseBody.append(buffer.data)
+                return
+            }
             enqueue(.data(.init(data: .byteBuffer(buffer), endStream: false)))
 
         case .end(let trailers):
             guard !finished else { return }
             finished = true
+            if let heldResponseHead, let bpRule = breakpointRule, bpRule.breakOnResponse, let breakpoints {
+                context.close(promise: nil)
+                let response = HTTPResponse(
+                    statusCode: Int(heldResponseHead.status.code),
+                    httpVersion: "HTTP/2",
+                    headers: FlowKit.HTTPHeaders(nio: heldResponseHead.headers),
+                    body: heldResponseBody
+                )
+                recorder.markBreakpointed(bpRule.displayName)
+                let req = requestForBreakpoint ?? recorder.current.request
+                let clientChannel = self.clientChannel
+                let streamID = self.streamID
+                let recorder = self.recorder
+                let engine = self.engine
+                let host = self.host
+                let onEnded = self.onEnded
+                let pauseID = breakpoints.pauseResponse(
+                    flowID: recorder.id,
+                    ruleName: bpRule.displayName,
+                    request: req,
+                    response: response
+                ) { resolution in
+                    clientChannel.eventLoop.execute {
+                        switch resolution {
+                        case .abort:
+                            recorder.fail("Aborted at breakpoint")
+                            let promise = clientChannel.eventLoop.makePromise(of: Void.self)
+                            promise.futureResult.whenFailure { _ in }
+                            clientChannel.writeAndFlush(
+                                NIOAny(HTTP2Frame(streamID: streamID, payload: .rstStream(.cancel))),
+                                promise: promise
+                            )
+                            onEnded()
+                        case .resumeResponse(let edited), .respond(let edited):
+                            recorder.replaceResponse(edited)
+                            recorder.complete()
+                            Self.writeHeldH2Response(
+                                edited,
+                                to: clientChannel,
+                                streamID: streamID,
+                                suppressBody: req.method.caseInsensitiveCompare("HEAD") == .orderedSame,
+                                engine: engine,
+                                host: host
+                            )
+                            onEnded()
+                        default:
+                            recorder.replaceResponse(response)
+                            recorder.complete()
+                            Self.writeHeldH2Response(
+                                response,
+                                to: clientChannel,
+                                streamID: streamID,
+                                suppressBody: req.method.caseInsensitiveCompare("HEAD") == .orderedSame,
+                                engine: engine,
+                                host: host
+                            )
+                            onEnded()
+                        }
+                    }
+                }
+                clientChannel.closeFuture.whenComplete { [weak breakpoints] _ in
+                    breakpoints?.cancel(id: pauseID)
+                }
+                return
+            }
             var finalPayload: HTTP2Frame.FramePayload
             if let trailers, trailers.count > 0 {
                 var block = HPACKHeaders()
@@ -976,6 +1195,37 @@ final class UpstreamH1ToH2Relay: ChannelInboundHandler {
             self?.engine?.emit(.diagnostic("h2 client leg dropped a response frame [\(self?.host ?? "-")]: \(error)"))
         }
         clientChannel.writeAndFlush(NIOAny(HTTP2Frame(streamID: streamID, payload: payload)), promise: promise)
+    }
+
+    private static func writeHeldH2Response(
+        _ response: HTTPResponse,
+        to clientChannel: Channel,
+        streamID: HTTP2StreamID,
+        suppressBody: Bool,
+        engine: ProxyEngine?,
+        host: String
+    ) {
+        let forbidsBody = response.statusCode == 204
+            || response.statusCode == 304
+            || (100..<200).contains(response.statusCode)
+        let headers = HPACKHeaders(
+            statusCode: response.statusCode,
+            headers: response.headers,
+            contentLength: forbidsBody ? nil : response.body.count
+        )
+        let writeFrame: (HTTP2Frame.FramePayload) -> Void = { payload in
+            let promise = clientChannel.eventLoop.makePromise(of: Void.self)
+            promise.futureResult.whenFailure { [weak engine] error in
+                engine?.emit(.diagnostic("h2 client leg dropped a response frame [\(host)]: \(error)"))
+            }
+            clientChannel.writeAndFlush(NIOAny(HTTP2Frame(streamID: streamID, payload: payload)), promise: promise)
+        }
+        writeFrame(.headers(.init(headers: headers, endStream: suppressBody || forbidsBody)))
+        if !suppressBody, !forbidsBody, !response.body.isEmpty {
+            var buffer = clientChannel.allocator.buffer(capacity: response.body.count)
+            buffer.writeBytes(response.body)
+            writeFrame(.data(.init(data: .byteBuffer(buffer), endStream: true)))
+        }
     }
 }
 

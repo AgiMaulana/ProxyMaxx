@@ -1,4 +1,5 @@
 import Foundation
+import FlowKit
 import RuleKit
 import Branding
 
@@ -110,6 +111,9 @@ enum RuleCommand {
         inletRule: InletRule? = nil,
         throttlingRule: ThrottlingRule? = nil,
         scriptRule: ScriptRule? = nil,
+        breakpointRule: BreakpointRule? = nil,
+        editedRequest: HTTPRequest? = nil,
+        editedResponse: HTTPResponse? = nil,
         target: Selector? = nil,
         by: Int? = nil,
         tool: String? = nil,
@@ -130,6 +134,9 @@ enum RuleCommand {
             inletRule: inletRule,
             throttlingRule: throttlingRule,
             scriptRule: scriptRule,
+            breakpointRule: breakpointRule,
+            editedRequest: editedRequest,
+            editedResponse: editedResponse,
             targetID: target?.id.map(\.uuidString),
             targetName: target?.name,
             targetURL: target?.url,

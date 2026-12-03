@@ -79,6 +79,7 @@ public enum HARExporter {
         if flow.isBlocked { comment.append("blocked by ProxyMaxx rule: \(flow.blockedBy ?? "unknown rule")") }
         if flow.isRemapped { comment.append("remapped by ProxyMaxx rule: \(flow.remappedBy ?? "unknown rule") to \(flow.remappedTo ?? "unknown origin")") }
         if let rule = flow.scriptedBy { comment.append("scripted by ProxyMaxx rule: \(rule)") }
+        if let rule = flow.breakpointedBy { comment.append("breakpointed by ProxyMaxx rule: \(rule)") }
         if let connection = flow.connectionID { comment.append("http2 connection #\(connection)") }
 
         return HAREntry(

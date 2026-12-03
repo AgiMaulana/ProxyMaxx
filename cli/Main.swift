@@ -82,7 +82,9 @@ struct ProxyMaxxCLI {
                 ToolCommand.unsupported(command, reason: "Manage the lists with `proxymaxx-cli rules \(command) list|create|update|delete|enable|disable`; this shorthand has no whole-tool verb of its own.")
             case "scripting":
                 try await ToolCommand.scripting(arguments.after(command))
-            case "map-remote", "no-caching", "breakpoint":
+            case "breakpoint":
+                try await ToolCommand.breakpoint(arguments.after(command))
+            case "map-remote", "no-caching":
                 ToolCommand.unsupported(command, reason: "The \(command) tool is not implemented in this build yet.")
             case "throttling", "network-condition":
                 // The shipped CLI names this tool `network-condition`; both verbs reach the

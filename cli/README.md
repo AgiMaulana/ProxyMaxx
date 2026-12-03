@@ -238,6 +238,7 @@ proxymaxx-cli rules allow-list   <the same actions>
 proxymaxx-cli rules protobuf     <the same actions>
 proxymaxx-cli rules reverse-proxy <the same actions>
 proxymaxx-cli rules scripting    <the same actions>
+proxymaxx-cli rules breakpoint   <the same actions>
 proxymaxx-cli rules ssl-proxying list
     | create --list include|exclude --pattern P
     | delete --list include|exclude --pattern P
@@ -644,7 +645,7 @@ These names are recognised but not implemented, so an agent that discovers them 
 mistake a missing feature for a crash. Each answers with an `unsupported` envelope and exits
 `1`:
 
-`reverse-proxy`, `network-condition`, `no-caching`, `breakpoint`, `mcp`, `activate`,
+`reverse-proxy`, `network-condition`, `no-caching`, `mcp`, `activate`,
 `unlink`, `custom-cert`, `export-log`.
 
 Bare `block-list` and `allow-list` are also recognised but answer with a pointer instead:
