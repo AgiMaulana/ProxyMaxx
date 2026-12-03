@@ -775,6 +775,14 @@
 "inlet.enabled" = "Enabled";
 "inlet.enabledColumn" = "Enabled";
 "inlet.newRule" = "New Entry";
+"inlet.import" = "Import";
+"inlet.importProxyman" = "Import from Proxyman…";
+"inlet.importCharles" = "Import from Charles…";
+"inlet.importPreviewTitle" = "Import Reverse Proxy Entries";
+"inlet.importPreviewCount" = "%lld entries from %@. Review before adding.";
+"inlet.importPreviewHelp" = "Import adds these entries without changing existing ones. Conflicting local ports use automatic assignment.";
+"inlet.importAutomaticConflict" = "Automatic (port conflict)";
+"inlet.importErrorTitle" = "Could Not Import Reverse Proxy Entries";
 "inlet.newRuleTitle" = "New Entry";
 "inlet.editRuleTitle" = "Edit Entry";
 "inlet.order" = "#";

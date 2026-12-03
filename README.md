@@ -279,6 +279,11 @@ other flow.
   lists and Protobuf — because the listener feeds the same forwarder as proxied traffic.
 - The captured flow keeps the URL and `Host` the client used and names the entry it came
   through, so the inspector says *why* an answer came from that upstream.
+- **Import from Proxyman or Charles.** A team moving over can bring its exported
+  reverse-proxy settings instead of retyping them: Proxyman's JSON entries and Charles'
+  `reverseProxy` config blocks both map onto entries. The import previews every parsed
+  entry, and a local port that is already taken becomes an automatic port rather than a
+  failed import; an unreadable or unrecognised file says why.
 - Managed in the **Reverse Proxy** window (⇧⌘P) or headless with `proxymaxx-cli rules
   reverse-proxy` and `proxymaxx-cli reverse-proxy on|off`.
 
