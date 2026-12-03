@@ -20,6 +20,7 @@ let package = Package(
         .library(name: "LogKit", targets: ["LogKit"]),
         .library(name: "SentryKit", targets: ["SentryKit"]),
         .library(name: "CodeGenKit", targets: ["CodeGenKit"]),
+        .library(name: "MCPKit", targets: ["MCPKit"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.65.0"),
@@ -105,6 +106,9 @@ let package = Package(
         ),
         .target(name: "CodeGenKit", dependencies: ["FlowKit"]),
 
+        // Model Context Protocol (MCP) stdio JSON-RPC server wrapping proxymaxx-cli.
+        .target(name: "MCPKit"),
+
         // Local process attribution shared by the app and CLI.
         .target(name: "ClientKit", dependencies: ["FlowKit"]),
 
@@ -118,7 +122,7 @@ let package = Package(
         // reuses ProxyKit/CertKit/RuleKit/FlowKit instead of duplicating any of them.
         .executableTarget(
             name: "ProxyMaxxCLI",
-            dependencies: ["ProxyKit", "FlowKit", "CertKit", "RuleKit", "SystemKit", "ClientKit", "Branding", "LogKit"],
+            dependencies: ["ProxyKit", "FlowKit", "CertKit", "RuleKit", "SystemKit", "ClientKit", "Branding", "LogKit", "MCPKit"],
             path: "cli",
             exclude: ["README.md"]
         ),
@@ -175,5 +179,6 @@ let package = Package(
                 .product(name: "Sentry", package: "sentry-cocoa"),
             ]
         ),
+        .testTarget(name: "MCPKitTests", dependencies: ["MCPKit"]),
     ]
 )

@@ -100,6 +100,7 @@ proxymaxx-cli compose list [--json]
 proxymaxx-cli compose save --name NAME --url URL [-H …] [--method] [--body|--body-file]
 proxymaxx-cli compose delete --name NAME
 proxymaxx-cli status
+proxymaxx-cli mcp    [--rules PATH] [--out PATH]
 proxymaxx-cli version [--short] [--json]
 proxymaxx-cli proxy on | off | status
 proxymaxx-cli proxy-host
@@ -639,14 +640,41 @@ same file.
 Open the Mac app at any point. It attaches to the running engine and shows the same flows,
 because the host writes them into `ipc/flows/` as it captures them.
 
+## MCP server
+
+`proxymaxx-cli mcp` runs a Model Context Protocol (MCP) server over stdio using newline-delimited
+JSON-RPC 2.0. Diagnostics go to `stderr` (`[proxymaxx-mcp] ...`) so `stdout` stays a clean
+JSON-RPC stream.
+
+```json
+{
+  "mcpServers": {
+    "proxymaxx": {
+      "command": "/Applications/ProxyMaxx.app/Contents/Resources/proxymaxx-cli",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Optional flags `--rules PATH` and `--out PATH` set the default rules file and session log for
+MCP tool calls when a caller does not override them per request.
+
+Exposed tools: `proxy_status`, `proxy_start`, `proxy_stop`, `system_proxy`, `proxy_host`,
+`flows_list`, `flows_diff`, `clear_session`, `compose_send`, `compose_saved`, `rules_manage`,
+`breakpoint_control`, `bundle_manage`, `protobuf_schemas`, `rule_import_har`, `cert_manage`,
+`android_manage`, `config_transfer`, and `proxy_info`.
+
+Exposed resources: `proxymaxx://status`, `proxymaxx://version`, `proxymaxx://paths`, and
+`proxymaxx://template/http-response`.
+
 ## Unsupported tools
 
 These names are recognised but not implemented, so an agent that discovers them does not
 mistake a missing feature for a crash. Each answers with an `unsupported` envelope and exits
 `1`:
 
-`reverse-proxy`, `network-condition`, `no-caching`, `mcp`, `activate`,
-`unlink`, `custom-cert`, `export-log`.
+`no-caching`, `activate`, `unlink`, `custom-cert`, `export-log`.
 
 Bare `block-list` and `allow-list` are also recognised but answer with a pointer instead:
 the lists are managed through `rules block-list …` and `rules allow-list …`, which is the
