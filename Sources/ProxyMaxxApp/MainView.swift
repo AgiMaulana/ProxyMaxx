@@ -439,6 +439,35 @@ struct MainView: View {
 
     private func controlBar(flows: [Flow]) -> some View {
         HStack(spacing: 12) {
+            proxyControls
+
+            Divider().frame(height: 18)
+
+            Text(L10n.format("main.flowCount", flows.count))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .fixedSize()
+
+            Spacer(minLength: 16)
+
+            toolMenus
+
+            if !model.pendingBreakpoints.isEmpty {
+                breakpointButton
+            }
+
+            Divider().frame(height: 18)
+
+            utilityButtons
+        }
+        .labelStyle(.titleAndIcon)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var proxyControls: some View {
+        HStack(spacing: 12) {
             Button {
                 if model.isRunning {
                     model.stop()
@@ -461,61 +490,145 @@ struct MainView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                    .fixedSize()
             }
 
-            Divider().frame(height: 18)
+            HStack(spacing: 6) {
+                Toggle("main.systemProxy", isOn: Binding(
+                    get: { model.systemProxyEnabled },
+                    set: { model.setSystemProxy($0) }
+                ))
+                .toggleStyle(.switch)
+                .labelsHidden()
 
-            Toggle("main.systemProxy", isOn: Binding(
-                get: { model.systemProxyEnabled },
-                set: { model.setSystemProxy($0) }
-            ))
-            .toggleStyle(.switch)
+                Text("main.systemProxy")
+                    .font(.callout)
+                    .fixedSize()
+            }
             .disabled(!proxyIsListening)
+        }
+    }
 
-            Spacer()
-
-            Text(L10n.format("main.flowCount", flows.count))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-
-            Button { showSSLProxying = true } label: { Label("common.sslProxying", systemImage: "lock.shield") }
-            Button { model.showMapLocalWindow = true } label: { Label("common.mapLocal", systemImage: "doc.badge.gearshape") }
-            Button { model.showMapRemoteWindow = true } label: { Label("common.mapRemote", systemImage: "arrow.triangle.swap") }
-            Button { model.showInletWindow = true } label: { Label("common.reverseProxy", systemImage: "arrow.left.arrow.right") }
-            Button { model.showDnsWindow = true } label: { Label("common.dnsSpoofing", systemImage: "network.badge.shield.half.filled") }
-            Button { model.showThrottlingWindow = true } label: { Label("common.networkThrottling", systemImage: "speedometer") }
-            Button { model.showScriptingWindow = true } label: { Label("common.scripting", systemImage: "curlybraces") }
-            Button { model.showBreakpointWindow = true } label: {
-                if model.pendingBreakpoints.isEmpty {
-                    Label("common.breakpoint", systemImage: "pause.circle")
-                } else {
-                    Label(
-                        L10n.format("breakpoint.toolbarCount", model.pendingBreakpoints.count),
-                        systemImage: "pause.circle.fill"
-                    )
-                    .foregroundStyle(.orange)
+    private var toolMenus: some View {
+        HStack(spacing: 12) {
+            toolbarMenu("toolbar.rewrite", systemImage: "arrow.triangle.swap") {
+                Section("toolbar.rewrite.section") {
+                    Button { model.showMapRemoteWindow = true } label: {
+                        Label("common.mapRemote", systemImage: "arrow.triangle.swap")
+                    }
+                    Button { model.showMapLocalWindow = true } label: {
+                        Label("common.mapLocal", systemImage: "doc.badge.gearshape")
+                    }
+                    Button { model.showInletWindow = true } label: {
+                        Label("common.reverseProxy", systemImage: "arrow.left.arrow.right")
+                    }
+                    Button { model.showDnsWindow = true } label: {
+                        Label("common.dnsSpoofing", systemImage: "network.badge.shield.half.filled")
+                    }
                 }
             }
-            Button { model.showBlockListWindow = true } label: { Label("common.blockList", systemImage: "hand.raised") }
-            Button { model.showDiffWindow = true } label: { Label("common.diff", systemImage: "square.split.2x1") }
-            Button { model.composeSeed = nil; model.showComposeWindow = true } label: {
-                Label("common.compose", systemImage: "paperplane")
+
+            toolbarMenu("toolbar.intercept", systemImage: "slider.horizontal.3") {
+                Section("toolbar.intercept.section") {
+                    Button { model.showScriptingWindow = true } label: {
+                        Label("common.scripting", systemImage: "curlybraces")
+                    }
+                    Button { model.showBlockListWindow = true } label: {
+                        Label("common.blockList", systemImage: "hand.raised")
+                    }
+                    Button { model.showThrottlingWindow = true } label: {
+                        Label("common.networkThrottling", systemImage: "speedometer")
+                    }
+                }
             }
-            Button { model.showCertificateSheet = true } label: { Label("common.certificates", systemImage: "checkmark.seal") }
-            Button {
-                model.refreshAndroidDevices()
-                model.showAndroidEmulatorGuide = true
-            } label: {
-                Label("common.android", systemImage: "candybarphone")
+
+            toolbarMenu("toolbar.setup", systemImage: "gearshape") {
+                Section("toolbar.setup.section") {
+                    Button { showSSLProxying = true } label: {
+                        Label("common.sslProxying", systemImage: "lock.shield")
+                    }
+                    Button { model.showCertificateSheet = true } label: {
+                        Label("common.certificates", systemImage: "checkmark.seal")
+                    }
+                    Button {
+                        model.refreshAndroidDevices()
+                        model.showAndroidEmulatorGuide = true
+                    } label: {
+                        Label("common.android", systemImage: "candybarphone")
+                    }
+                }
             }
-            Button { showLog = true } label: { Label("common.log", systemImage: "list.bullet.rectangle") }
-            Button { model.clearSession() } label: { Label("common.clear", systemImage: "trash") }
-                .disabled(flowStore.flows.isEmpty)
         }
-        .labelStyle(.titleAndIcon)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+    }
+
+    private func toolbarMenu<Content: View>(
+        _ title: LocalizedStringKey,
+        systemImage: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Menu(content: content) {
+            HStack(spacing: 6) {
+                Label(title, systemImage: systemImage)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.bordered)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(title)
+        .accessibilityLabel(Text(title))
+    }
+
+    private var breakpointButton: some View {
+        let count = model.pendingBreakpoints.count
+        return Button { model.showBreakpointWindow = true } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "pause.circle.fill")
+                Text(verbatim: "\(count)")
+                    .monospacedDigit()
+            }
+            .foregroundStyle(.orange)
+        }
+        .buttonStyle(.bordered)
+        .tint(.orange)
+        .help(L10n.format("breakpoint.toolbarCount", count))
+        .accessibilityLabel(Text(L10n.format("breakpoint.toolbarCount", count)))
+    }
+
+    private var utilityButtons: some View {
+        HStack(spacing: 16) {
+            utilityButton("common.compose", systemImage: "paperplane") {
+                model.composeSeed = nil
+                model.showComposeWindow = true
+            }
+            utilityButton("common.diff", systemImage: "square.split.2x1") {
+                model.showDiffWindow = true
+            }
+            utilityButton("common.log", systemImage: "list.bullet.rectangle") {
+                showLog = true
+            }
+            utilityButton("common.clear", systemImage: "trash") {
+                model.clearSession()
+            }
+            .disabled(flowStore.flows.isEmpty)
+        }
+    }
+
+    private func utilityButton(
+        _ title: LocalizedStringKey,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .frame(width: 24, height: 24)
+        }
+        .buttonStyle(.borderless)
+        .help(title)
+        .accessibilityLabel(Text(title))
     }
 
     /// Shown while `proxymaxx-cli serve` owns the engine instead of this app. The two are one

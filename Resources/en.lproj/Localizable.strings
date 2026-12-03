@@ -92,6 +92,12 @@
 "main.localAddressWithOwner" = "127.0.0.1:%lld · %@";
 "main.flowCount" = "%lld flows";
 "main.systemProxy" = "System Proxy";
+"toolbar.rewrite" = "Rewrite";
+"toolbar.intercept" = "Intercept";
+"toolbar.setup" = "Setup";
+"toolbar.rewrite.section" = "REWRITE & REDIRECT";
+"toolbar.intercept.section" = "INTERCEPT";
+"toolbar.setup.section" = "SETUP";
 "main.engineHosted" = "The engine is hosted by the %@ (pid %lld) on 127.0.0.1:%lld%@. Its traffic streams in here live, and `proxymaxx-cli rule` edits apply immediately.";
 "main.socksSuffix" = ", socks %lld";
 "main.hostHereInstead" = "Host here instead";
