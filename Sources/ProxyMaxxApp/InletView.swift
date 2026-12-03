@@ -16,6 +16,8 @@ struct InletView: View {
     @State private var selection: Set<UUID> = []
     @State private var editing: EditorTarget?
     @State private var filterText = ""
+    @State private var importPreview: InletImportPreview?
+    @State private var errorMessage: String?
 
     private struct EditorTarget: Identifiable {
         let id = UUID()
@@ -55,6 +57,21 @@ struct InletView: View {
                 onApply()
             }
         }
+        .sheet(item: $importPreview) { preview in
+            InletImportPreviewView(preview: preview) {
+                for entry in preview.entries { rules.addInletRule(entry.rule) }
+                selection = Set(preview.entries.map(\.rule.id))
+                onApply()
+            }
+        }
+        .alert("inlet.importErrorTitle", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("common.ok", role: .cancel) { errorMessage = nil }
+        } message: {
+            Text(errorMessage ?? "")
+        }
         .onChange(of: visibleRows.map(\.id)) { _, ids in selection.formIntersection(ids) }
     }
 
@@ -85,6 +102,24 @@ struct InletView: View {
             Toggle("inlet.enabled", isOn: $rules.isInletEnabled)
                 .toggleStyle(.switch)
                 .onChange(of: rules.isInletEnabled) { _, _ in onApply() }
+            Menu("inlet.import") {
+                Button("inlet.importProxyman") {
+                    InletImportChooser.choose(
+                        .proxyman,
+                        existing: rules.inletRules,
+                        preview: { importPreview = $0 },
+                        failed: { errorMessage = $0 }
+                    )
+                }
+                Button("inlet.importCharles") {
+                    InletImportChooser.choose(
+                        .charles,
+                        existing: rules.inletRules,
+                        preview: { importPreview = $0 },
+                        failed: { errorMessage = $0 }
+                    )
+                }
+            }
             Button { newRule() } label: { Label("inlet.newRule", systemImage: "plus") }
                 .keyboardShortcut("n", modifiers: .command)
         }
