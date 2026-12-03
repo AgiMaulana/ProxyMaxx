@@ -294,6 +294,51 @@ final class InletIntegrationTests: XCTestCase {
         XCTAssertNil(flow.connectionID, "the h1 fallback produces no h2 flow")
     }
 
+    func testAnH2InletPresentsItsClientCertificateToTheUpstream() throws {
+        let fixture = try start()
+        defer { fixture.stop() }
+
+        let originLeaf = try fixture.certificateAuthority.makeLeafCertificate(forHost: "127.0.0.1")
+        let identity = try fixture.certificateAuthority.makeClientCertificate(commonName: "client.test")
+        let certificateURL = fixture.scratch.appendingPathComponent("h2-client.pem")
+        let keyURL = fixture.scratch.appendingPathComponent("h2-client-key.pem")
+        try identity.certificatePEM.write(to: certificateURL, atomically: true, encoding: .utf8)
+        try identity.privateKeyPEM.write(to: keyURL, atomically: true, encoding: .utf8)
+
+        let origin = try H2TestServer(
+            alpn: .h2Only,
+            certificatePEM: originLeaf.certificatePEM,
+            privateKeyPEM: originLeaf.privateKeyPEM,
+            clientCertificateAuthorityPEM: fixture.certificateAuthority.certificatePEM,
+            body: "from-h2-origin"
+        )
+        let originPort = try origin.start()
+        defer { origin.stop() }
+
+        let rule = InletRule(
+            name: "h2-mutual",
+            localPort: 0,
+            upstreamHost: "127.0.0.1",
+            upstreamPort: originPort,
+            upstreamScheme: "https",
+            clientCertificatePath: certificateURL.path,
+            clientKeyPath: keyURL.path
+        )
+        fixture.engine.inletRules = [rule]
+        let localPort = try XCTUnwrap(fixture.engine.boundInletPorts[rule.id])
+
+        let result = try curl(
+            url: "https://localhost:\(localPort)/mutual",
+            extraArguments: ["--http2", "--cacert", fixture.caURL().path]
+        )
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.output, "from-h2-origin")
+
+        let flow = try XCTUnwrap(fixture.collector.waitForCompletedFlow(timeout: 5))
+        XCTAssertEqual(flow.request.httpVersion, "HTTP/2")
+        XCTAssertEqual(flow.inletClientIdentity, "h2-client.pem")
+    }
+
     func testAnInletPresentsItsClientCertificateToTheUpstream() throws {
         let fixture = try start(tlsOrigin: true, requireClientCertificate: true)
         defer { fixture.stop() }
