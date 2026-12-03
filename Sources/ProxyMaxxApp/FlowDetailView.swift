@@ -327,6 +327,9 @@ struct FlowDetailView: View {
                 if let inlet = flow.inletSource {
                     keyValueTable([("inspector.viaInlet", inlet)])
                 }
+                if let identity = flow.inletClientIdentity {
+                    keyValueTable([("inspector.inletClientIdentity", identity)])
+                }
                 if let rule = flow.scriptedBy {
                     keyValueTable([("inspector.scriptedBy", rule)])
                 }

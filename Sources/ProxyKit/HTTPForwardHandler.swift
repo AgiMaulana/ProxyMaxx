@@ -501,6 +501,7 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
         // A Reverse Proxy request is dialled against the entry's upstream, whatever
         // authority the client used. Map Remote can still send it somewhere else.
         var keepsOriginalHost = false
+        var clientIdentity = inlet?.clientIdentity
         if let inlet {
             let rule = inlet.rule
             dialTarget = ResolvedTarget(
@@ -511,7 +512,10 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 isIntercepted: originalResolved.isIntercepted
             )
             keepsOriginalHost = rule.keepsClientHost
-            recorder.markInlet("\(rule.displayName) → \(rule.upstreamDescription)")
+            recorder.markInlet(
+                "\(rule.displayName) → \(rule.upstreamDescription)",
+                clientIdentity: inlet.clientIdentity?.displayName
+            )
         }
         if let verdict = engine.resolution(for: request) {
             switch verdict {
@@ -522,6 +526,13 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
                 recorder.markRemapped(resolution)
                 dialTarget = Self.remappedTarget(resolution, fallback: effectiveTarget)
                 keepsOriginalHost = resolution.keepsOriginalHost
+                // The identity belongs to the entry's own upstream. A Map Remote can point
+                // the same traffic at another origin, and presenting the certificate there
+                // would hand it to a host the entry never named.
+                if clientIdentity != nil {
+                    clientIdentity = nil
+                    recorder.markInletClientIdentity(nil)
+                }
             case .blocked(let resolution):
                 writeBlockedResponse(resolution, on: channel, keepAlive: head.isKeepAlive, suppressBody: head.method == .HEAD, recorder: recorder)
                 return
@@ -566,7 +577,8 @@ final class HTTPForwardHandler: ChannelInboundHandler, RemovableChannelHandler {
             host: dialTarget.host,
             port: dialTarget.port,
             useTLS: dialTarget.isTLS,
-            serverHostname: dialTarget.host
+            serverHostname: dialTarget.host,
+            clientIdentity: clientIdentity
         ) { upstreamChannel in
             // A response script sees the whole response, so the upstream handler holds
             // its parts until the exchange ends and then writes the edited result.

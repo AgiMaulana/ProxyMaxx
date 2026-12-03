@@ -977,6 +977,14 @@ enum RulesCommand {
             guard (1...65535).contains(port) else { throw CLIError("--port must be between 1 and 65535") }
             rule.upstreamPort = port
         }
+        if let certificate = arguments.value("client-certificate") {
+            let trimmed = certificate.trimmingCharacters(in: .whitespaces)
+            rule.clientCertificatePath = trimmed.isEmpty ? nil : trimmed
+        }
+        if let key = arguments.value("client-key") {
+            let trimmed = key.trimmingCharacters(in: .whitespaces)
+            rule.clientKeyPath = trimmed.isEmpty ? nil : trimmed
+        }
     }
 
     // MARK: - DNS Spoofing

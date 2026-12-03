@@ -43,6 +43,9 @@ final class InletRuleTests: XCTestCase {
         XCTAssertEqual(rule.upstreamScheme, "https")
         XCTAssertFalse(rule.keepsClientHost)
         XCTAssertTrue(rule.isEnabled)
+        XCTAssertNil(rule.clientCertificatePath)
+        XCTAssertNil(rule.clientKeyPath)
+        XCTAssertFalse(rule.hasClientIdentity)
 
         let noID = #"{"upstreamHost":"x.test"}"#
         XCTAssertThrowsError(try JSONDecoder().decode(InletRule.self, from: Data(noID.utf8)))
@@ -55,10 +58,24 @@ final class InletRuleTests: XCTestCase {
             upstreamHost: "staging.example.test",
             upstreamPort: 8443,
             upstreamScheme: "https",
-            keepsClientHost: true
+            keepsClientHost: true,
+            clientCertificatePath: "/tmp/client.p12",
+            clientKeyPath: nil
         )
         let data = try JSONEncoder().encode(rule)
         XCTAssertEqual(try JSONDecoder().decode(InletRule.self, from: data), rule)
+        XCTAssertEqual(rule.clientIdentityName, "client.p12")
+        XCTAssertTrue(rule.hasClientIdentity)
+    }
+
+    func testAClientIdentityPathIsTrimmedAndKeepsAMatchingKey() throws {
+        let rule = InletRule(
+            upstreamHost: "x.test",
+            clientCertificatePath: "  /tmp/client.pem  ",
+            clientKeyPath: "  /tmp/client-key.pem  "
+        )
+        XCTAssertEqual(rule.clientCertificatePath, "/tmp/client.pem")
+        XCTAssertEqual(rule.clientKeyPath, "/tmp/client-key.pem")
     }
 
     // MARK: - Validation

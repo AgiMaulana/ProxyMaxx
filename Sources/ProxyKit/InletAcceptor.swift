@@ -9,11 +9,15 @@ import RuleKit
 /// it bound, which differs from the rule's when the rule asked for a free one.
 final class InletBinding: @unchecked Sendable {
     let rule: InletRule
+    /// Resolved once when the listener binds. Nil when the entry names no certificate or
+    /// its file could not be read; the listener then dials with the default TLS context.
+    let clientIdentity: UpstreamClientIdentity?
     private let lock = NSLock()
     private var _localPort: Int
 
-    init(rule: InletRule, localPort: Int) {
+    init(rule: InletRule, localPort: Int, clientIdentity: UpstreamClientIdentity?) {
         self.rule = rule
+        self.clientIdentity = clientIdentity
         self._localPort = localPort
     }
 
