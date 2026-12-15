@@ -264,6 +264,15 @@ enum Help {
                            edit, mock, resume, or abort them live. Rule flags: --request
                            BOOL, --response BOOL, plus --name --method --match
                            --include-subpaths --enabled.
+      proxymaxx-cli ws list
+      proxymaxx-cli ws push <flow-id> --direction client|server
+                            --opcode text|binary|ping|pong|close
+                            [--body TEXT | --body-file PATH | --base64 B64]
+                           Push a frame into an open WebSocket connection, addressed by
+                           the flow id of its handshake. `server` writes toward the client
+                           (a server push), `client` toward the origin; the relay masks
+                           per direction and records the frame as injected. Requires a
+                           running engine; `ws list` names the connections.
       proxymaxx-cli rules ssl-proxying list | create --list include|exclude --pattern P
                                     | delete --list include|exclude --pattern P
                                     | enable | disable

@@ -162,7 +162,8 @@ public enum HARExporter {
             time: (message.timestamp.timeIntervalSince1970 * 1000).rounded(),
             opcode: opcode(for: message.opcode),
             data: String(data: message.payload, encoding: .utf8)
-                ?? message.payload.base64EncodedString()
+                ?? message.payload.base64EncodedString(),
+            injected: message.isInjected == true ? true : nil
         )
     }
 

@@ -190,6 +190,23 @@ public struct ProxyMaxxToolRegistry: Sendable {
                 annotations: MCPToolAnnotations(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false)
             ),
             MCPToolDefinition(
+                name: "websocket_control",
+                description: "Inspect open WebSocket connections and push a frame into one, addressed by the flow id of its handshake. A push is the only way to send bytes the origin never sent: 'server' direction writes a server frame toward the client, 'client' writes toward the origin, and the relay masks per RFC 6455. Injected frames are recorded on the flow as injected.",
+                inputSchema: Self.schema(
+                    properties: [
+                        "action": Self.enumProp(["list", "push"], "WebSocket control action."),
+                        "flow_id": Self.stringProp("Flow UUID of the WebSocket handshake (from `list` or flows_list); required for push."),
+                        "direction": Self.enumProp(["server", "client"], "Which end produces the pushed frame: server (toward the client) or client (toward the origin)."),
+                        "opcode": Self.enumProp(["text", "binary", "ping", "pong", "close"], "Frame opcode for push."),
+                        "body": Self.stringProp("UTF-8 frame payload for push."),
+                        "body_file": Self.stringProp("Path to a binary frame payload for push."),
+                        "body_base64": Self.stringProp("Base64 frame payload for push."),
+                    ],
+                    required: ["action"]
+                ),
+                annotations: MCPToolAnnotations(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false)
+            ),
+            MCPToolDefinition(
                 name: "bundle_manage",
                 description: "Manage portable Map Local ZIP bundles (list, show, import, export, activate, deactivate, remove).",
                 inputSchema: Self.schema(
@@ -320,6 +337,8 @@ public struct ProxyMaxxToolRegistry: Sendable {
             return try await callRulesManage(arguments)
         case "breakpoint_control":
             return try await callBreakpointControl(arguments)
+        case "websocket_control":
+            return try await callWebSocketControl(arguments)
         case "bundle_manage":
             return try await callBundleManage(arguments)
         case "protobuf_schemas":
@@ -662,8 +681,30 @@ public struct ProxyMaxxToolRegistry: Sendable {
         return try await runJSONCommand(cliArgs)
     }
 
-    private func callBundleManage(_ arguments: [String: JSONValue]) async throws -> MCPToolResult {
+    private func callWebSocketControl(_ arguments: [String: JSONValue]) async throws -> MCPToolResult {
         let action = try requiredString(arguments, "action")
+        var cliArgs = ["ws", action]
+        switch action {
+        case "list":
+            break
+        case "push":
+            cliArgs.append(try requiredString(arguments, "flow_id"))
+            if let direction = nonEmptyString(arguments["direction"]) {
+                cliArgs += ["--direction", direction]
+            }
+            if let opcode = nonEmptyString(arguments["opcode"]) {
+                cliArgs += ["--opcode", opcode]
+            }
+            if let body = arguments["body"]?.stringValue { cliArgs += ["--body", body] }
+            if let bodyFile = nonEmptyString(arguments["body_file"]) { cliArgs += ["--body-file", bodyFile] }
+            if let base64 = nonEmptyString(arguments["body_base64"]) { cliArgs += ["--base64", base64] }
+        default:
+            return .text("Unknown websocket_control action '\(action)'; expected list or push.", isError: true)
+        }
+        return try await runJSONCommand(cliArgs)
+    }
+
+    private func callBundleManage(_ arguments: [String: JSONValue]) async throws -> MCPToolResult {        let action = try requiredString(arguments, "action")
         var cliArgs = ["bundle", action]
         switch action {
         case "list":

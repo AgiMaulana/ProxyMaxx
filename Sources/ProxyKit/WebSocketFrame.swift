@@ -6,6 +6,86 @@ struct WebSocketFrame: Sendable {
     let isFinal: Bool
     let opcode: UInt8
     let payload: Data
+
+    /// The name the inspector, the CLI and the rules share for an opcode.
+    static func name(forOpcode opcode: UInt8) -> String {
+        switch opcode {
+        case 0x0: return "continuation"
+        case 0x1: return "text"
+        case 0x2: return "binary"
+        case 0x8: return "close"
+        case 0x9: return "ping"
+        case 0xA: return "pong"
+        default: return "reserved"
+        }
+    }
+
+    /// The opcode behind a name. Nil for anything the tool does not name, so a typo in
+    /// a push fails instead of writing a `reserved` frame a peer must reject.
+    static func opcode(forName name: String) -> UInt8? {
+        switch name.lowercased() {
+        case "continuation": return 0x0
+        case "text": return 0x1
+        case "binary": return 0x2
+        case "close": return 0x8
+        case "ping": return 0x9
+        case "pong": return 0xA
+        default: return nil
+        }
+    }
+
+    /// Frame a payload for the wire.
+    ///
+    /// Masking is per direction and not optional in practice: RFC 6455 §5.3 requires
+    /// every client-to-server frame to carry a fresh, unpredictable mask and forbids a
+    /// mask on server-to-client frames. Getting it wrong is a `1002` close from every
+    /// browser, so the caller names the direction and this encoder obeys it.
+    ///
+    /// The mask key is injectable so a test can assert exact bytes; production callers
+    /// omit it and get a system-random key.
+    static func encode(
+        opcode: UInt8,
+        payload: Data,
+        masked: Bool,
+        isFinal: Bool = true,
+        maskKey: [UInt8]? = nil
+    ) -> ByteBuffer {
+        var buffer = ByteBufferAllocator().buffer(capacity: payload.count + 14)
+        buffer.writeInteger(UInt8((isFinal ? 0x80 : 0x00) | (opcode & 0x0F)))
+
+        let maskBit: UInt8 = masked ? 0x80 : 0
+        switch payload.count {
+        case 0...125:
+            buffer.writeInteger(maskBit | UInt8(payload.count))
+        case 126...Int(UInt16.max):
+            buffer.writeInteger(maskBit | 126)
+            buffer.writeInteger(UInt16(payload.count), endianness: .big)
+        default:
+            buffer.writeInteger(maskBit | 127)
+            buffer.writeInteger(UInt64(payload.count), endianness: .big)
+        }
+
+        guard masked else {
+            buffer.writeBytes(payload)
+            return buffer
+        }
+
+        var key = maskKey ?? []
+        if key.count != 4 {
+            var generator = SystemRandomNumberGenerator()
+            key = (0..<4).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        }
+        buffer.writeBytes(key)
+
+        var maskedPayload = payload
+        maskedPayload.withUnsafeMutableBytes { bytes in
+            for index in 0..<bytes.count {
+                bytes[index] ^= key[index % 4]
+            }
+        }
+        buffer.writeBytes(maskedPayload)
+        return buffer
+    }
 }
 
 /// Incrementally splits a byte stream into WebSocket frames.

@@ -172,6 +172,12 @@ public enum CommandIPC {
         public let archivePath: String?
         public let bundleName: String?
         public let ruleIDs: [UUID]?
+        /// `webSocketPush`: which end produces the frame (`client` or `server`).
+        public let frameDirection: String?
+        /// `webSocketPush`: `text`, `binary`, `ping`, `pong`, `close` or `continuation`.
+        public let frameOpcode: String?
+        /// `webSocketPush`: the frame payload, base64 so binary frames survive the file hop.
+        public let framePayload: String?
         public let createdAt: Date
 
         public init(
@@ -197,7 +203,10 @@ public enum CommandIPC {
             add: Bool? = nil,
             archivePath: String? = nil,
             bundleName: String? = nil,
-            ruleIDs: [UUID]? = nil
+            ruleIDs: [UUID]? = nil,
+            frameDirection: String? = nil,
+            frameOpcode: String? = nil,
+            framePayload: String? = nil
         ) {
             self.id = UUID().uuidString
             self.op = op
@@ -223,6 +232,9 @@ public enum CommandIPC {
             self.archivePath = archivePath
             self.bundleName = bundleName
             self.ruleIDs = ruleIDs
+            self.frameDirection = frameDirection
+            self.frameOpcode = frameOpcode
+            self.framePayload = framePayload
             self.createdAt = Date()
         }
     }
@@ -273,6 +285,10 @@ public enum CommandIPC {
         public let bundle: MapLocalBundle?
         public let rules: [MapLocalRule]?
         public let isMapLocalEnabled: Bool?
+        /// `webSocketList`: the open connections a push can address.
+        public let webSockets: [WebSocketConnectionInfo]?
+        /// `webSocketPush`: what the push wrote.
+        public let webSocketReceipt: WebSocketInjectionReceipt?
 
         public init(
             id: String,
@@ -301,7 +317,9 @@ public enum CommandIPC {
             bundles: [MapLocalBundle]? = nil,
             bundle: MapLocalBundle? = nil,
             rules: [MapLocalRule]? = nil,
-            isMapLocalEnabled: Bool? = nil
+            isMapLocalEnabled: Bool? = nil,
+            webSockets: [WebSocketConnectionInfo]? = nil,
+            webSocketReceipt: WebSocketInjectionReceipt? = nil
         ) {
             self.id = id
             self.ok = ok
@@ -330,6 +348,8 @@ public enum CommandIPC {
             self.bundle = bundle
             self.rules = rules
             self.isMapLocalEnabled = isMapLocalEnabled
+            self.webSockets = webSockets
+            self.webSocketReceipt = webSocketReceipt
         }
     }
 
@@ -361,6 +381,9 @@ public enum CommandIPC {
         case breakpointResume
         case breakpointRespond
         case breakpointAbort
+        /// Live WebSocket control: list open connections, or push a frame into one.
+        case webSocketList
+        case webSocketPush
     }
 
     static func directory(_ directory: URL?) -> URL {

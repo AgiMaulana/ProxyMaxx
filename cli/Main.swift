@@ -84,6 +84,8 @@ struct ProxyMaxxCLI {
                 try await ToolCommand.scripting(arguments.after(command))
             case "breakpoint":
                 try await ToolCommand.breakpoint(arguments.after(command))
+            case "ws", "websocket":
+                try await WebSocketCommand.run(arguments.after(command))
             case "map-remote", "no-caching":
                 ToolCommand.unsupported(command, reason: "The \(command) tool is not implemented in this build yet.")
             case "throttling", "network-condition":

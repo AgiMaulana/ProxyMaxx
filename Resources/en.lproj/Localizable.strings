@@ -154,6 +154,12 @@
 "inspector.responseBody" = "Response Body";
 "inspector.waiting" = "Waiting for response…";
 "inspector.webSocketFrames" = "WebSocket Frames";
+"inspector.wsInjected" = "injected";
+"inspector.wsPush" = "Push Frame";
+"inspector.wsPushToClient" = "→ Client";
+"inspector.wsPushToOrigin" = "→ Origin";
+"inspector.wsPushPlaceholder" = "Frame payload";
+"inspector.wsPushed" = "Pushed %@ frame (%d bytes).";
 "inspector.empty" = "(empty)";
 "inspector.bodySize" = "%lld bytes · %@";
 "inspector.contentType" = "Content-Type";
