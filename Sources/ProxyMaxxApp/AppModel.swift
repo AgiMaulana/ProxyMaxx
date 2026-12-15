@@ -2349,6 +2349,53 @@ final class AppModel: ObservableObject {
                 return fail("no paused exchange with id \(targetID)")
             }
             return CommandIPC.Result(id: message.id, ok: true)
+        case .webSocketList:
+            guard let engine else { return fail("the proxy engine is not running") }
+            return CommandIPC.Result(id: message.id, ok: true, webSockets: engine.liveWebSocketConnections())
+        case .webSocketPush:
+            guard let engine else { return fail("the proxy engine is not running") }
+            guard let targetID = message.targetID, let flowID = UUID(uuidString: targetID) else {
+                return fail("webSocketPush needs a valid flow id")
+            }
+            guard let side = message.frameDirection,
+                  let direction = WebSocketMessage.Direction.fromSide(side) else {
+                return fail("webSocketPush needs --direction client or server")
+            }
+            guard let opcode = message.frameOpcode else {
+                return fail("webSocketPush needs --opcode")
+            }
+            guard let encoded = message.framePayload, let payload = Data(base64Encoded: encoded) else {
+                return fail("webSocketPush needs a base64 frame payload")
+            }
+            do {
+                let receipt = try engine.pushWebSocketFrame(
+                    flowID: flowID, direction: direction, opcode: opcode, payload: payload
+                )
+                log("WebSocket push: \(receipt.opcode) \(receipt.bytes) B \(receipt.direction.rawValue) → flow \(flowID.uuidString)")
+                return CommandIPC.Result(id: message.id, ok: true, webSocketReceipt: receipt)
+            } catch {
+                return fail(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Push a frame into a live WebSocket connection, addressed by the flow id of its
+    /// handshake. Returns nil on success, or the reason it was refused.
+    func pushWebSocketFrame(
+        flowID: UUID,
+        direction: WebSocketMessage.Direction,
+        opcode: String,
+        payload: Data
+    ) -> String? {
+        guard let engine else { return "the proxy engine is not running in this app" }
+        do {
+            let receipt = try engine.pushWebSocketFrame(
+                flowID: flowID, direction: direction, opcode: opcode, payload: payload
+            )
+            log("WebSocket push: \(receipt.opcode) \(receipt.bytes) B \(receipt.direction.rawValue) → flow \(flowID.uuidString)")
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 

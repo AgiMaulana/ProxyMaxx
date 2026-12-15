@@ -257,6 +257,26 @@ final class HARExportTests: XCTestCase {
         XCTAssertEqual(frames[1].opcode, 0x2)
     }
 
+    /// A pushed frame keeps its injected marker through export and re-import, so a
+    /// re-opened archive never claims the origin sent it.
+    func testInjectedFrameMarkerSurvivesExportAndImport() throws {
+        var flow = flow(status: 101, responseBody: Data())
+        flow.webSocketMessages = [
+            WebSocketMessage(
+                timestamp: Date(timeIntervalSince1970: 10),
+                direction: .serverToClient,
+                opcode: "text",
+                isFinal: true,
+                payload: Data("pushed".utf8),
+                isInjected: true
+            ),
+        ]
+        let data = try HARExporter.data(for: [flow])
+        let entries = try HARImporter.parse(data)
+        let frames = try XCTUnwrap(entries.first?.webSocketMessages)
+        XCTAssertEqual(frames.first?.injected, true)
+    }
+
     // MARK: - Round trip
 
     func testExportReadsBackThroughImporter() throws {

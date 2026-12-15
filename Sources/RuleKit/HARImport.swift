@@ -107,12 +107,21 @@ public struct HARWebSocketMessage: Codable, Sendable {
     public var time: Double?
     public var opcode: Int?
     public var data: String?
+    /// True when the proxy wrote the frame rather than the origin. A private field so a
+    /// DevTools-shaped consumer ignores it, while our own import keeps the distinction.
+    public var injected: Bool?
 
-    public init(type: String?, time: Double?, opcode: Int?, data: String?) {
+    public init(type: String?, time: Double?, opcode: Int?, data: String?, injected: Bool? = nil) {
         self.type = type
         self.time = time
         self.opcode = opcode
         self.data = data
+        self.injected = injected
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type, time, opcode, data
+        case injected = "_proxyMaxxInjected"
     }
 }
 

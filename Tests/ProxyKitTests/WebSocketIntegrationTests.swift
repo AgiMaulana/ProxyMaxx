@@ -69,6 +69,138 @@ final class WebSocketIntegrationTests: XCTestCase {
         XCTAssertEqual(String(decoding: received.payload, as: UTF8.self), "hello websocket")
     }
 
+    /// A push addressed by the handshake flow reaches the client and is recorded as
+    /// injected, so the inspector can tell it from a frame the origin sent.
+    func testPushedServerFrameReachesTheClient() throws {
+        let (engine, client, collector) = try startSession()
+        defer { client.close(); engine.stop() }
+
+        try client.upgrade()
+        try client.send("hello websocket")
+        _ = try client.receiveFrame()
+        let flow = try XCTUnwrap(waitForFlow(in: collector, statusCode: 101, timeout: 5))
+        _ = try waitForConnection(engine: engine, flowID: flow.id)
+
+        let receipt = try engine.pushWebSocketFrame(
+            flowID: flow.id, direction: .serverToClient, opcode: "text",
+            payload: Data("pushed by the tool".utf8)
+        )
+        XCTAssertEqual(receipt.opcode, "text")
+        XCTAssertEqual(receipt.bytes, 18)
+
+        let frame = try client.receiveFrame()
+        XCTAssertEqual(frame.opcode, 0x1)
+        XCTAssertEqual(String(decoding: frame.payload, as: UTF8.self), "pushed by the tool")
+
+        let messages = try XCTUnwrap(
+            waitForFlow(in: collector, statusCode: 101, timeout: 5)?.webSocketMessages
+        )
+        let injected = try XCTUnwrap(messages.last)
+        XCTAssertEqual(injected.isInjected, true)
+        XCTAssertEqual(injected.direction, .serverToClient)
+        XCTAssertEqual(String(decoding: injected.payload, as: UTF8.self), "pushed by the tool")
+    }
+
+    /// A client-direction push is masked by the proxy and accepted by the origin, which
+    /// echoes it back — the round trip proves the mask bit and key are right.
+    func testPushedClientFrameReachesTheOriginAndEchoesBack() throws {
+        let (engine, client, collector) = try startSession()
+        defer { client.close(); engine.stop() }
+
+        try client.upgrade()
+        let flow = try XCTUnwrap(waitForFlow(in: collector, statusCode: 101, timeout: 5))
+        _ = try waitForConnection(engine: engine, flowID: flow.id)
+
+        try engine.pushWebSocketFrame(
+            flowID: flow.id, direction: .clientToServer, opcode: "text",
+            payload: Data("from the inspector".utf8)
+        )
+        let echo = try client.receiveFrame()
+        XCTAssertEqual(String(decoding: echo.payload, as: UTF8.self), "from the inspector")
+    }
+
+    func testPushToANonWebSocketFlowIsRefused() throws {
+        let (engine, client, _) = try startSession()
+        defer { client.close(); engine.stop() }
+
+        XCTAssertThrowsError(
+            try engine.pushWebSocketFrame(
+                flowID: UUID(), direction: .serverToClient, opcode: "text", payload: Data("x".utf8)
+            )
+        ) { error in
+            guard let pushError = error as? ProxyEngine.WebSocketPushError,
+                  case .unknownFlow = pushError else {
+                return XCTFail("expected unknownFlow, got \(error)")
+            }
+        }
+    }
+
+    func testPushAfterTheClientClosesIsRefused() throws {
+        let (engine, client, collector) = try startSession()
+        defer { engine.stop() }
+
+        try client.upgrade()
+        let flow = try XCTUnwrap(waitForFlow(in: collector, statusCode: 101, timeout: 5))
+        _ = try waitForConnection(engine: engine, flowID: flow.id)
+
+        client.close()
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, !engine.liveWebSocketConnections().isEmpty {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+
+        XCTAssertThrowsError(
+            try engine.pushWebSocketFrame(
+                flowID: flow.id, direction: .serverToClient, opcode: "text", payload: Data("x".utf8)
+            )
+        )
+    }
+
+    func testUnsupportedOpcodeIsRefused() throws {
+        let (engine, client, _) = try startSession()
+        defer { client.close(); engine.stop() }
+
+        XCTAssertThrowsError(
+            try engine.pushWebSocketFrame(
+                flowID: UUID(), direction: .serverToClient, opcode: "reserved", payload: Data()
+            )
+        ) { error in
+            XCTAssertEqual(error as? ProxyEngine.WebSocketPushError, .unsupportedOpcode("reserved"))
+        }
+    }
+
+    private func startSession() throws -> (ProxyEngine, WebSocketTestClient, FlowCollector) {
+        let ca = try CertificateAuthority(commonName: "ProxyKit Test CA")
+        let origin = try WebSocketOriginServer(greeting: nil)
+        let originPort = try origin.start()
+        addTeardownBlock { origin.stop() }
+
+        let engine = try ProxyEngine(
+            configuration: ProxyConfiguration(host: "127.0.0.1", port: 0, socksPort: nil),
+            authority: ca
+        )
+        let collector = FlowCollector()
+        engine.onEvent = { collector.handle($0) }
+        try engine.start()
+        let client = try WebSocketTestClient(
+            proxyPort: engine.boundPort!, originPort: originPort, caPEM: ca.certificatePEM
+        )
+        return (engine, client, collector)
+    }
+
+    /// The registry entry is installed once both pipelines are raw, which can lag the
+    /// `101` by a moment; wait for it instead of pushing into the gap.
+    private func waitForConnection(engine: ProxyEngine, flowID: UUID, timeout: TimeInterval = 5) throws -> WebSocketConnectionInfo {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let connection = engine.liveWebSocketConnections().first(where: { $0.flowID == flowID }) {
+                return connection
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        throw WebSocketTestError("no live WebSocket connection for flow \(flowID.uuidString)")
+    }
+
     private func waitForFlow(in collector: FlowCollector, statusCode: Int, timeout: TimeInterval) -> Flow? {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

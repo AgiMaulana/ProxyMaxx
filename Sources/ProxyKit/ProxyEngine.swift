@@ -347,6 +347,11 @@ public final class ProxyEngine: @unchecked Sendable {
     private let connectionIDLock = NSLock()
     private var nextConnectionID = 0
 
+    /// Open WebSocket connections, keyed by the flow that carried the handshake. A push
+    /// addresses one of these; a closed leg removes its entry through `onClose`.
+    private let liveWebSocketLock = NSLock()
+    private var liveWebSockets: [UUID: LiveWebSocketConnection] = [:]
+
     private let resolverLock = NSLock()
     private var _clientResolver: (any ClientAppResolving)?
 
@@ -547,6 +552,9 @@ public final class ProxyEngine: @unchecked Sendable {
         socksChannel = nil
         boundSocksPort = nil
         closeAllInlets()
+        liveWebSocketLock.lock()
+        liveWebSockets.removeAll()
+        liveWebSocketLock.unlock()
         onEvent?(.stateChanged(isRunning: false, port: configuration.port))
     }
 
@@ -2273,6 +2281,103 @@ public final class ProxyEngine: @unchecked Sendable {
 
     // MARK: - WebSocket
 
+    /// Why a push could not be delivered. Every case is reportable: a push that raced a
+    /// close or named a flow that never upgraded must say so, not fail silently.
+    public enum WebSocketPushError: LocalizedError, Equatable {
+        case unknownFlow(UUID)
+        case closed(host: String)
+        case unsupportedOpcode(String)
+        case payloadTooLarge(bytes: Int, limit: Int)
+        case controlPayloadTooLarge(opcode: String, bytes: Int)
+
+        public var errorDescription: String? {
+            switch self {
+            case .unknownFlow(let id):
+                return "no open WebSocket connection for flow \(id.uuidString)"
+            case .closed(let host):
+                return "the WebSocket connection to \(host) is closed"
+            case .unsupportedOpcode(let name):
+                return "unsupported WebSocket opcode '\(name)'; use text, binary, ping, pong, close or continuation"
+            case .payloadTooLarge(let bytes, let limit):
+                return "payload of \(bytes) bytes exceeds the \(limit) byte frame limit"
+            case .controlPayloadTooLarge(let opcode, let bytes):
+                return "\(opcode) payload of \(bytes) bytes exceeds the 125 byte control-frame limit"
+            }
+        }
+    }
+
+    /// Every WebSocket connection currently open, oldest first, so a caller can name the
+    /// flow it wants to push into.
+    public func liveWebSocketConnections() -> [WebSocketConnectionInfo] {
+        liveWebSocketLock.lock()
+        let connections = Array(liveWebSockets.values)
+        liveWebSocketLock.unlock()
+        return connections
+            .filter(\.isActive)
+            .sorted { $0.openedAt < $1.openedAt }
+            .map(\.info)
+    }
+
+    /// Push one frame into an open WebSocket connection, addressed by the flow id of its
+    /// handshake.
+    ///
+    /// The direction names the end that produces the frame: `.serverToClient` reaches the
+    /// client as a server push, `.clientToServer` reaches the origin as a client frame.
+    @discardableResult
+    public func pushWebSocketFrame(
+        flowID: UUID,
+        direction: WebSocketMessage.Direction,
+        opcode name: String,
+        payload: Data
+    ) throws -> WebSocketInjectionReceipt {
+        guard let opcode = WebSocketFrame.opcode(forName: name) else {
+            throw WebSocketPushError.unsupportedOpcode(name)
+        }
+        guard payload.count <= WebSocketFrameParser.maximumFrameBytes else {
+            throw WebSocketPushError.payloadTooLarge(
+                bytes: payload.count, limit: WebSocketFrameParser.maximumFrameBytes
+            )
+        }
+        if opcode >= 0x8, payload.count > 125 {
+            throw WebSocketPushError.controlPayloadTooLarge(opcode: name, bytes: payload.count)
+        }
+
+        liveWebSocketLock.lock()
+        let connection = liveWebSockets[flowID]
+        liveWebSocketLock.unlock()
+
+        guard let connection else { throw WebSocketPushError.unknownFlow(flowID) }
+        guard connection.push(direction: direction, opcode: opcode, payload: payload) else {
+            throw WebSocketPushError.closed(host: connection.host)
+        }
+        return WebSocketInjectionReceipt(
+            flowID: flowID,
+            direction: direction,
+            opcode: WebSocketFrame.name(forOpcode: opcode),
+            bytes: payload.count
+        )
+    }
+
+    private func registerLiveWebSocket(_ connection: LiveWebSocketConnection) {
+        liveWebSocketLock.lock()
+        liveWebSockets[connection.flowID] = connection
+        liveWebSocketLock.unlock()
+        connection.onClose { [weak self] in
+            self?.removeLiveWebSocket(flowID: connection.flowID)
+        }
+        // A leg can close between installation and this call; the close handler would
+        // otherwise have fired into nothing and left a dead entry addressable.
+        if !connection.isActive {
+            removeLiveWebSocket(flowID: connection.flowID)
+        }
+    }
+
+    private func removeLiveWebSocket(flowID: UUID) {
+        liveWebSocketLock.lock()
+        liveWebSockets.removeValue(forKey: flowID)
+        liveWebSocketLock.unlock()
+    }
+
     /// Continue a decrypted connection as a raw WebSocket relay after `101`.
     ///
     /// HTTP stops applying at the upgrade: the codecs are removed on both ends and the
@@ -2303,6 +2408,14 @@ public final class ProxyEngine: @unchecked Sendable {
             .whenComplete { result in
                 switch result {
                 case .success:
+                    self.registerLiveWebSocket(
+                        LiveWebSocketConnection(
+                            flowID: recorder.id,
+                            host: host,
+                            clientToServer: clientRelay,
+                            serverToClient: upstreamRelay
+                        )
+                    )
                     client.read()
                 case .failure(let error):
                     self.emit(.diagnostic("WebSocket relay setup failed [\(host)]: \(error)"))

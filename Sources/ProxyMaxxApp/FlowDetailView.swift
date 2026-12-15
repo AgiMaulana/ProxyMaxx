@@ -53,6 +53,13 @@ struct FlowDetailView: View {
     /// Drives the brief "Copied" state so the button confirms the pasteboard write.
     @State private var didCopyCurl = false
 
+    // Push-frame controls for a flow that upgraded to WebSocket.
+    @State private var wsPushDirection: WebSocketMessage.Direction = .serverToClient
+    @State private var wsPushOpcode = "text"
+    @State private var wsPushBody = ""
+    @State private var wsPushStatus: String?
+    @State private var wsPushFailed = false
+
     // Find in the visible request/response body (⌘F, right-click → Find).
     @State private var showFind = false
     @State private var findQuery = ""
@@ -399,13 +406,78 @@ struct FlowDetailView: View {
                             .textSelection(.enabled)
                             .lineLimit(4)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        if message.isInjected == true {
+                            Text("inspector.wsInjected")
+                                .font(.system(.caption2, design: .rounded).weight(.semibold))
+                                .foregroundStyle(.orange)
+                        }
                     }
                 }
             }
             .padding(8)
             .background(Color(nsColor: .textBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            webSocketPushControls
         }
+    }
+
+    /// Write a frame the origin never sent. The origin does not have to cooperate: the
+    /// relay frames and masks the push, and records it on this flow as injected.
+    private var webSocketPushControls: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Picker(selection: $wsPushDirection) {
+                    Text("inspector.wsPushToClient").tag(WebSocketMessage.Direction.serverToClient)
+                    Text("inspector.wsPushToOrigin").tag(WebSocketMessage.Direction.clientToServer)
+                } label: {
+                    EmptyView()
+                }
+                .labelsHidden()
+                .frame(width: 130)
+
+                Picker(selection: $wsPushOpcode) {
+                    Text(verbatim: "text").tag("text")
+                    Text(verbatim: "binary").tag("binary")
+                    Text(verbatim: "ping").tag("ping")
+                    Text(verbatim: "pong").tag("pong")
+                } label: {
+                    EmptyView()
+                }
+                .labelsHidden()
+                .frame(width: 90)
+
+                TextField("inspector.wsPushPlaceholder", text: $wsPushBody)
+                    .textFieldStyle(.roundedBorder)
+
+                Button("inspector.wsPush") {
+                    pushWebSocketFrame()
+                }
+                .disabled(wsPushBody.isEmpty)
+            }
+            if let wsPushStatus {
+                Text(wsPushStatus)
+                    .font(.caption)
+                    .foregroundStyle(wsPushFailed ? Color.orange : Color.secondary)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func pushWebSocketFrame() {
+        let payload = Data(wsPushBody.utf8)
+        let error = model.pushWebSocketFrame(
+            flowID: flow.id,
+            direction: wsPushDirection,
+            opcode: wsPushOpcode,
+            payload: payload
+        )
+        wsPushFailed = error != nil
+        wsPushStatus = error ?? String(
+            format: L10n.string("inspector.wsPushed"),
+            wsPushOpcode,
+            payload.count
+        )
     }
 
     /// Text frames read as text; everything else keeps a short hex hint, which is

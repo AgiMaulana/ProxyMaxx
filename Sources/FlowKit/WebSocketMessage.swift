@@ -10,6 +10,16 @@ public struct WebSocketMessage: Codable, Hashable, Sendable {
     public enum Direction: String, Codable, Sendable {
         case clientToServer
         case serverToClient
+
+        /// The direction a frame has when it is pushed by the tool that names the
+        /// side it comes from, rather than the side it is sent to.
+        public static func fromSide(_ side: String) -> Direction? {
+            switch side.lowercased() {
+            case "client", "clienttoserver", "client-to-server", "up": return .clientToServer
+            case "server", "servertoclient", "server-to-client", "down": return .serverToClient
+            default: return nil
+            }
+        }
     }
 
     public var timestamp: Date
@@ -21,18 +31,53 @@ public struct WebSocketMessage: Codable, Hashable, Sendable {
     public var isFinal: Bool
     /// Payload after unmasking. Control frames carry at most 125 bytes.
     public var payload: Data
+    /// True for a frame the proxy itself wrote rather than one that crossed it. Optional
+    /// so a session log recorded before push existed still decodes.
+    public var isInjected: Bool?
 
     public init(
         timestamp: Date = Date(),
         direction: Direction,
         opcode: String,
         isFinal: Bool,
-        payload: Data
+        payload: Data,
+        isInjected: Bool? = nil
     ) {
         self.timestamp = timestamp
         self.direction = direction
         self.opcode = opcode
         self.isFinal = isFinal
         self.payload = payload
+        self.isInjected = isInjected
+    }
+}
+
+/// One open WebSocket connection the engine can address by flow id.
+public struct WebSocketConnectionInfo: Codable, Hashable, Sendable {
+    /// The flow that carried the opening handshake — the id `ws push` takes.
+    public var flowID: UUID
+    /// The origin the tunnel dials, as the relay names it in diagnostics.
+    public var host: String
+    public var openedAt: Date
+
+    public init(flowID: UUID, host: String, openedAt: Date) {
+        self.flowID = flowID
+        self.host = host
+        self.openedAt = openedAt
+    }
+}
+
+/// What a successful push wrote, echoed back to the CLI and the MCP tool.
+public struct WebSocketInjectionReceipt: Codable, Hashable, Sendable {
+    public var flowID: UUID
+    public var direction: WebSocketMessage.Direction
+    public var opcode: String
+    public var bytes: Int
+
+    public init(flowID: UUID, direction: WebSocketMessage.Direction, opcode: String, bytes: Int) {
+        self.flowID = flowID
+        self.direction = direction
+        self.opcode = opcode
+        self.bytes = bytes
     }
 }

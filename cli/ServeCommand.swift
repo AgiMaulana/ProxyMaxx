@@ -284,6 +284,33 @@ enum ServeCommand {
                 } else {
                     result = CommandIPC.Result(id: message.id, ok: false, error: "no paused exchange with that id")
                 }
+            case .webSocketList:
+                result = CommandIPC.Result(
+                    id: message.id, ok: true,
+                    webSockets: engine.liveWebSocketConnections()
+                )
+            case .webSocketPush:
+                do {
+                    guard let targetID = message.targetID, let flowID = UUID(uuidString: targetID) else {
+                        throw WebSocketPushFailure("webSocketPush needs a valid flow id")
+                    }
+                    guard let side = message.frameDirection,
+                          let direction = WebSocketMessage.Direction.fromSide(side) else {
+                        throw WebSocketPushFailure("webSocketPush needs --direction client or server")
+                    }
+                    guard let opcode = message.frameOpcode else {
+                        throw WebSocketPushFailure("webSocketPush needs --opcode")
+                    }
+                    guard let encoded = message.framePayload, let payload = Data(base64Encoded: encoded) else {
+                        throw WebSocketPushFailure("webSocketPush needs a base64 frame payload")
+                    }
+                    let receipt = try engine.pushWebSocketFrame(
+                        flowID: flowID, direction: direction, opcode: opcode, payload: payload
+                    )
+                    result = CommandIPC.Result(id: message.id, ok: true, webSocketReceipt: receipt)
+                } catch {
+                    result = CommandIPC.Result(id: message.id, ok: false, error: error.localizedDescription)
+                }
             default:
                 result = nil
             }
@@ -362,4 +389,12 @@ enum ServeCommand {
         default: return false
         }
     }
+}
+
+/// A push request the IPC consumer cannot carry out, reported back to the CLI as the
+/// reason rather than as a generic failure.
+struct WebSocketPushFailure: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
 }

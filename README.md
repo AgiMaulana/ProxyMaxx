@@ -166,6 +166,20 @@ sockets (chat, huddles, live updates) keep working through the proxy. Text, bina
 control frames are recorded on the upgrade flow and listed in the inspector; payloads
 compressed by `permessage-deflate` are forwarded untouched and shown as hex.
 
+Frames the origin never sent can be pushed. `proxymaxx-cli ws list` names the open
+connections by the flow id of their handshake, and
+
+```sh
+proxymaxx-cli ws push <flow-id> --direction server --opcode text --body '{"event":"ready"}'
+```
+
+writes straight onto the socket — the way to exercise a client against a server push, a
+late publication, or an auth-expiry notification without a backend. `--direction server`
+reaches the client, `--direction client` reaches the origin. The relay frames the push
+itself: a client-bound frame is masked and a server-bound one is not (RFC 6455 §5.3).
+Pushed frames are recorded on the flow marked *injected*, and HAR export keeps that
+marker, so an archive never claims the origin sent them.
+
 ### Local Override
 
 Answer a matched request from a local file or directory instead of the network. A file is
@@ -476,7 +490,8 @@ double, or a second ProxyMaxx — while this proxy still terminates TLS and capt
   stdio), exposing proxy lifecycle (`proxy_status`, `proxy_start`, `proxy_stop`,
   `system_proxy`, `proxy_host`), traffic inspection & diff (`flows_list`, `flows_diff`,
   `clear_session`), ad-hoc requests (`compose_send`, `compose_saved`), live rule &
-  breakpoint control (`rules_manage`, `breakpoint_control`), bundles and schemas
+  breakpoint control (`rules_manage`, `breakpoint_control`), live WebSocket pushes
+  (`websocket_control`), bundles and schemas
   (`bundle_manage`, `protobuf_schemas`, `rule_import_har`, `config_transfer`), certificate
   & Android setup (`cert_manage`, `android_manage`), diagnostics (`proxy_info`), and
   read-only resources (`proxymaxx://status`, `proxymaxx://version`, `proxymaxx://paths`,

@@ -480,6 +480,27 @@ traffic; on a decoded HTTP/2 stream the original HEADERS block cannot be re-enco
 here, so a rewrite is reported and the request is forwarded unchanged, while a response
 script and a scripted answer work on both.
 
+### WebSocket frames
+
+A `101 Switching Protocols` hands the connection to a raw relay, so every frame that
+crosses it is recorded on the upgrade flow. `ws` addresses a live connection by that
+flow's id — the only handle that identifies it.
+
+```sh
+proxymaxx-cli ws list
+proxymaxx-cli ws push <flow-id> --direction server --opcode text --body '{"event":"ready"}'
+proxymaxx-cli ws push <flow-id> --direction client --opcode binary --body-file frame.bin
+proxymaxx-cli ws push <flow-id> --direction server --opcode ping --body ''
+```
+
+`--direction server` writes toward the client (a server push), `--direction client` toward
+the origin. The relay frames the push itself, so a client-bound frame is masked and a
+server-bound one is not (RFC 6455 §5.3). Exactly one payload source: `--body` (UTF-8),
+`--body-file` (any bytes) or `--base64`. The push is recorded on the flow as **injected**,
+and HAR export keeps that marker. Pushing into a connection that already closed fails with
+a reason rather than writing to a stale socket. A running engine is required — the app or
+`proxymaxx-cli serve`.
+
 ### Allow and Block lists
 `rules block-list` and `rules allow-list` take the same verbs as `rules map-local` and
 write the same `rules.json`, so a `serve` watcher reloads them live. A block match is
@@ -662,7 +683,7 @@ MCP tool calls when a caller does not override them per request.
 
 Exposed tools: `proxy_status`, `proxy_start`, `proxy_stop`, `system_proxy`, `proxy_host`,
 `flows_list`, `flows_diff`, `clear_session`, `compose_send`, `compose_saved`, `rules_manage`,
-`breakpoint_control`, `bundle_manage`, `protobuf_schemas`, `rule_import_har`, `cert_manage`,
+`breakpoint_control`, `websocket_control`, `bundle_manage`, `protobuf_schemas`, `rule_import_har`, `cert_manage`,
 `android_manage`, `config_transfer`, and `proxy_info`.
 
 Exposed resources: `proxymaxx://status`, `proxymaxx://version`, `proxymaxx://paths`, and
