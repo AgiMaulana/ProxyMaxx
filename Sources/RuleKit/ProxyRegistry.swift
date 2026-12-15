@@ -149,6 +149,8 @@ public enum CommandIPC {
         public let scriptRule: ScriptRule?
         /// `add`/`update` for the Breakpoint rules: the rule to insert or replace.
         public let breakpointRule: BreakpointRule?
+        /// `add`/`update` for the WebSocket rules: the rule to insert or replace.
+        public let webSocketRule: WebSocketRule?
         /// `breakpointResume`: optional edited request when resuming a paused request.
         public let editedRequest: HTTPRequest?
         /// `breakpointResume`/`breakpointRespond`: optional edited or mock response.
@@ -190,6 +192,7 @@ public enum CommandIPC {
             throttlingRule: ThrottlingRule? = nil,
             scriptRule: ScriptRule? = nil,
             breakpointRule: BreakpointRule? = nil,
+            webSocketRule: WebSocketRule? = nil,
             editedRequest: HTTPRequest? = nil,
             editedResponse: HTTPResponse? = nil,
             targetID: String? = nil,
@@ -218,6 +221,7 @@ public enum CommandIPC {
             self.throttlingRule = throttlingRule
             self.scriptRule = scriptRule
             self.breakpointRule = breakpointRule
+            self.webSocketRule = webSocketRule
             self.editedRequest = editedRequest
             self.editedResponse = editedResponse
             self.targetID = targetID
@@ -276,6 +280,12 @@ public enum CommandIPC {
         public let breakpointRules: [BreakpointRule]?
         /// Whether the Breakpoint master switch is on.
         public let isBreakpointEnabled: Bool?
+        /// The WebSocket rule an `add` or `update` inserted or replaced.
+        public let webSocketRule: WebSocketRule?
+        /// The WebSocket rules a `list` request answered with, in list order.
+        public let webSocketRules: [WebSocketRule]?
+        /// Whether the WebSocket rule master switch is on.
+        public let isWebSocketScriptingEnabled: Bool?
         /// Currently paused breakpoint exchanges, for `breakpointList`.
         public let breakpointPauses: [BreakpointPauseSnapshot]?
         /// Single paused breakpoint exchange, for `breakpointGet`.
@@ -311,6 +321,9 @@ public enum CommandIPC {
             breakpointRule: BreakpointRule? = nil,
             breakpointRules: [BreakpointRule]? = nil,
             isBreakpointEnabled: Bool? = nil,
+            webSocketRule: WebSocketRule? = nil,
+            webSocketRules: [WebSocketRule]? = nil,
+            isWebSocketScriptingEnabled: Bool? = nil,
             breakpointPauses: [BreakpointPauseSnapshot]? = nil,
             breakpointPause: BreakpointPauseSnapshot? = nil,
             applied: Int? = nil,
@@ -341,6 +354,9 @@ public enum CommandIPC {
             self.breakpointRule = breakpointRule
             self.breakpointRules = breakpointRules
             self.isBreakpointEnabled = isBreakpointEnabled
+            self.webSocketRule = webSocketRule
+            self.webSocketRules = webSocketRules
+            self.isWebSocketScriptingEnabled = isWebSocketScriptingEnabled
             self.breakpointPauses = breakpointPauses
             self.breakpointPause = breakpointPause
             self.applied = applied

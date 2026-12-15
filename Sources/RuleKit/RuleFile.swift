@@ -35,6 +35,10 @@ public struct RuleFile: Codable, Equatable, Sendable {
     /// Breakpoint rules and whether breakpoint pausing is active.
     public var isBreakpointEnabled: Bool
     public var breakpointRules: [BreakpointRule]
+    /// WebSocket rules — scripts over frames on a connection that matched them — and
+    /// whether they run at all.
+    public var isWebSocketScriptingEnabled: Bool
+    public var webSocketRules: [WebSocketRule]
 
     public init(
         isSSLProxyingEnabled: Bool = true,
@@ -59,7 +63,9 @@ public struct RuleFile: Codable, Equatable, Sendable {
         isScriptingEnabled: Bool = false,
         scriptRules: [ScriptRule] = [],
         isBreakpointEnabled: Bool = true,
-        breakpointRules: [BreakpointRule] = []
+        breakpointRules: [BreakpointRule] = [],
+        isWebSocketScriptingEnabled: Bool = false,
+        webSocketRules: [WebSocketRule] = []
     ) {
         self.isSSLProxyingEnabled = isSSLProxyingEnabled
         self.sslProxyingPolicy = sslProxyingPolicy
@@ -84,6 +90,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         self.scriptRules = scriptRules
         self.isBreakpointEnabled = isBreakpointEnabled
         self.breakpointRules = breakpointRules
+        self.isWebSocketScriptingEnabled = isWebSocketScriptingEnabled
+        self.webSocketRules = webSocketRules
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -110,6 +118,8 @@ public struct RuleFile: Codable, Equatable, Sendable {
         case scriptRules
         case isBreakpointEnabled
         case breakpointRules
+        case isWebSocketScriptingEnabled
+        case webSocketRules
     }
 
     /// Existing ordinary rules survive upgrades; imported ownership is optional.
@@ -142,6 +152,10 @@ public struct RuleFile: Codable, Equatable, Sendable {
         scriptRules = try container.decodeIfPresent([ScriptRule].self, forKey: .scriptRules) ?? []
         isBreakpointEnabled = try container.decodeIfPresent(Bool.self, forKey: .isBreakpointEnabled) ?? true
         breakpointRules = try container.decodeIfPresent([BreakpointRule].self, forKey: .breakpointRules) ?? []
+        isWebSocketScriptingEnabled = try container.decodeIfPresent(
+            Bool.self, forKey: .isWebSocketScriptingEnabled
+        ) ?? false
+        webSocketRules = try container.decodeIfPresent([WebSocketRule].self, forKey: .webSocketRules) ?? []
     }
 
     /// Read a rule file, falling back to defaults when it is missing or corrupt.

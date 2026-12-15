@@ -209,9 +209,23 @@ public final class ProxyEngine: @unchecked Sendable {
         }
     }
 
+    private let webSocketRuleLock = NSLock()
+    private var _webSocketRules: [WebSocketRule] = []
+
+    /// The WebSocket rules to apply, in evaluation order. A connection is only put on the
+    /// inspecting path while at least one rule matches its handshake, so the relay stays
+    /// the verbatim pipe it is today for every other socket. Safe to mutate from any thread.
+    public var webSocketRules: [WebSocketRule] {
+        get { webSocketRuleLock.lock(); defer { webSocketRuleLock.unlock() }; return _webSocketRules }
+        set {
+            webSocketRuleLock.lock()
+            _webSocketRules = newValue
+            webSocketRuleLock.unlock()
+        }
+    }
+
     private let breakpointLock = NSLock()
     private var _breakpointRules: [BreakpointRule] = []
-
     /// The Breakpoint rules to apply, in evaluation order. An empty list disables pausing.
     /// Safe to mutate from any thread.
     public var breakpointRules: [BreakpointRule] {
@@ -2390,8 +2404,36 @@ public final class ProxyEngine: @unchecked Sendable {
         recorder: FlowRecorder,
         host: String
     ) {
-        let clientRelay = WebSocketRelayHandler(direction: .clientToServer, recorder: recorder)
-        let upstreamRelay = WebSocketRelayHandler(direction: .serverToClient, recorder: recorder)
+        // A rule opts this one connection into the inspecting path. The request is read
+        // from the recorder, which has held it since the handshake.
+        let matched = WebSocketRuleMatcher.matching(
+            in: webSocketRules,
+            request: recorder.current.request
+        )
+        let scripting: (WebSocketMessage.Direction) -> WebSocketScriptContext? = { direction in
+            guard !matched.isEmpty else { return nil }
+            return WebSocketScriptContext(
+                flowID: recorder.id,
+                connectionID: recorder.id.uuidString,
+                host: host,
+                rules: matched,
+                // One context per direction: each relay serialises its own queue, and a
+                // JavaScriptContext is not safe to touch from two.
+                runtime: WebSocketScriptRuntime(),
+                onDiagnostic: { [weak self] message in self?.emit(.diagnostic(message)) }
+            )
+        }
+
+        let clientRelay = WebSocketRelayHandler(
+            direction: .clientToServer,
+            recorder: recorder,
+            scripting: scripting(.clientToServer)
+        )
+        let upstreamRelay = WebSocketRelayHandler(
+            direction: .serverToClient,
+            recorder: recorder,
+            scripting: scripting(.serverToClient)
+        )
         clientRelay.peer = upstream
         upstreamRelay.peer = client
 

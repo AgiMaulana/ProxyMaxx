@@ -12,11 +12,15 @@ enum WebSocketCommand {
         guard let action = arguments.positional.first else {
             RulesEnvelope.fail(
                 tool: "websocket", action: "help", code: "invalid_input",
-                message: "ws needs an action (list|push)"
+                message: "ws needs an action (list|push), or `websocket on|off` for the frame rules"
             )
         }
         let rest = arguments.after(action)
         switch action {
+        case "on", "off":
+            // `ws` is the frame-push command, `websocket` doubles as the master switch for
+            // the frame rules — the same shape as `scripting on|off`.
+            try await RulesCommand.setWebSocketToolSwitch(enabled: action == "on", arguments: rest)
         case "list":
             let result = try deliver(CommandIPC.Message(op: .webSocketList))
             let connections = (result.webSockets ?? []).map(connectionObject)

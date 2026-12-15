@@ -34,6 +34,13 @@ public struct WebSocketMessage: Codable, Hashable, Sendable {
     /// True for a frame the proxy itself wrote rather than one that crossed it. Optional
     /// so a session log recorded before push existed still decodes.
     public var isInjected: Bool?
+    /// Name of the WebSocket rule that rewrote this frame, when one did. The payload
+    /// recorded is the one that crossed the wire, so a rewritten frame shows what the
+    /// peer actually received.
+    public var scriptedBy: String?
+    /// True for a frame a rule dropped: it never reached the peer, and the payload shown
+    /// is what would have been forwarded.
+    public var isDropped: Bool?
 
     public init(
         timestamp: Date = Date(),
@@ -41,7 +48,9 @@ public struct WebSocketMessage: Codable, Hashable, Sendable {
         opcode: String,
         isFinal: Bool,
         payload: Data,
-        isInjected: Bool? = nil
+        isInjected: Bool? = nil,
+        scriptedBy: String? = nil,
+        isDropped: Bool? = nil
     ) {
         self.timestamp = timestamp
         self.direction = direction
@@ -49,6 +58,8 @@ public struct WebSocketMessage: Codable, Hashable, Sendable {
         self.isFinal = isFinal
         self.payload = payload
         self.isInjected = isInjected
+        self.scriptedBy = scriptedBy
+        self.isDropped = isDropped
     }
 }
 

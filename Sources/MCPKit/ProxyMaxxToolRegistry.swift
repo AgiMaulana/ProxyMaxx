@@ -146,7 +146,7 @@ public struct ProxyMaxxToolRegistry: Sendable {
             MCPToolDefinition(
                 name: "rules_manage",
                 description: """
-                    Manage ProxyMaxx rules across all tools (map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy, dns-spoofing, throttling, scripting, breakpoint, ssl-proxying). Changes apply live to the running GUI app or CLI proxy. Pass action='enable' or 'disable' without 'id' to toggle the tool's master switch. For create/update, pass fields inside 'rule': shared fields are url, name, method, match (contains|wildcard|regex|exact), include_subpaths, enabled; tool-specific fields include path/kind/delay_ms (map-local), scheme/host/port/path/preserve_host (map-remote), status/body (block-list), requestMessageType/responseMessageType/payloadMode (protobuf), local_port/host/port/scheme/preserve_host/client_certificate/client_key (reverse-proxy), host/target (dns-spoofing), download_kbps/upload_kbps/latency or download_bytes_per_second/upload_bytes_per_second/latency_ms (throttling), request_script/response_script (scripting), break_on_request/break_on_response (breakpoint), list/pattern (ssl-proxying).
+                    Manage ProxyMaxx rules across all tools (map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy, dns-spoofing, throttling, scripting, breakpoint, websocket, ssl-proxying). Changes apply live to the running GUI app or CLI proxy. Pass action='enable' or 'disable' without 'id' to toggle the tool's master switch. For create/update, pass fields inside 'rule': shared fields are url, name, method, match (contains|wildcard|regex|exact), include_subpaths, enabled; tool-specific fields include path/kind/delay_ms (map-local), scheme/host/port/path/preserve_host (map-remote), status/body (block-list), requestMessageType/responseMessageType/payloadMode (protobuf), local_port/host/port/scheme/preserve_host/client_certificate/client_key (reverse-proxy), host/target (dns-spoofing), download_kbps/upload_kbps/latency or download_bytes_per_second/upload_bytes_per_second/latency_ms (throttling), request_script/response_script (scripting), break_on_request/break_on_response (breakpoint), direction/opcode/script (websocket), list/pattern (ssl-proxying). The websocket tool scripts the frames of a connection whose handshake matched: return nothing to forward unchanged, {forward:false} to drop, {payload:\"...\"} to rewrite, or {send:{opcode,payload}} to write a synthetic frame.
                     """,
                 inputSchema: Self.schema(
                     properties: [
@@ -154,7 +154,7 @@ public struct ProxyMaxxToolRegistry: Sendable {
                             [
                                 "map-local", "map-remote", "block-list", "allow-list",
                                 "protobuf", "reverse-proxy", "dns-spoofing", "throttling",
-                                "scripting", "breakpoint", "ssl-proxying",
+                                "scripting", "breakpoint", "websocket", "ssl-proxying",
                             ],
                             "Rule tool to manage."
                         ),

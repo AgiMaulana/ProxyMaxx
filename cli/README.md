@@ -240,6 +240,7 @@ proxymaxx-cli rules protobuf     <the same actions>
 proxymaxx-cli rules reverse-proxy <the same actions>
 proxymaxx-cli rules scripting    <the same actions>
 proxymaxx-cli rules breakpoint   <the same actions>
+proxymaxx-cli rules websocket    <the same actions>
 proxymaxx-cli rules ssl-proxying list
     | create --list include|exclude --pattern P
     | delete --list include|exclude --pattern P
@@ -500,6 +501,49 @@ server-bound one is not (RFC 6455 §5.3). Exactly one payload source: `--body` (
 and HAR export keeps that marker. Pushing into a connection that already closed fails with
 a reason rather than writing to a stale socket. A running engine is required — the app or
 `proxymaxx-cli serve`.
+
+### WebSocket rules
+
+`rules websocket` runs JavaScript over the frames of a connection whose handshake matched.
+Rules match like every other tool (URL pattern, style, optional method) and the first match
+wins. A rule also picks a side and an opcode; the connection is only put on the inspecting
+path while at least one rule matches it, so every other socket stays the verbatim relay.
+
+```sh
+cat > /tmp/stub.js <<'EOF'
+if (frame.opcode !== "text") return {};                 // forward unchanged
+if (frame.payload.startsWith("auth:")) return { forward: false };
+return { payload: frame.payload.toUpperCase() };
+EOF
+
+proxymaxx-cli rules websocket create 'chat.example.com/socket' \
+  --direction server --opcode text --script-file /tmp/stub.js --name stub-frames
+proxymaxx-cli rules websocket list
+proxymaxx-cli rules websocket disable            # the whole tool
+proxymaxx-cli websocket on                       # turn it back on
+```
+
+Fields: `--direction both|client|server`, `--opcode text|binary` (empty matches both), plus
+the shared `--name --method --match contains|wildcard|regex|exact --include-subpaths
+--enabled` and `--input PATH|-`. The script travels as `--script-file PATH|-` or inline
+`--script BODY`.
+
+`frame` in scope:
+
+- `direction` — `clientToServer` or `serverToClient`.
+- `opcode` — `text` or `binary`; control frames are never scripted.
+- `payload` — the message as text, or `null` for binary (then read `payloadBase64`).
+- `isFinal`, `connectionID`, `flowID`.
+- `console.log` / `info` / `warn` / `error` write to the engine's diagnostics.
+
+Return nothing (or `{}`) to forward the message unchanged, `{ forward: false }` to drop it
+and keep the connection open, `{ payload: "…" }` to rewrite it, or
+`{ send: { opcode: "text", payload: "…" } }` to write an extra frame first. An unknown key,
+a throw, or a run past the execution-time limit is reported and the frame is forwarded
+unchanged. Fragments arrive assembled as one message and are written back as one frame; on
+a `permessage-deflate` connection a rewrite is re-emitted as DEFLATE stored blocks so the
+peer's inflate window stays in step. The frame a rule touched carries `scriptedBy`, and a
+dropped one carries `isDropped`, on the upgrade flow.
 
 ### Allow and Block lists
 `rules block-list` and `rules allow-list` take the same verbs as `rules map-local` and

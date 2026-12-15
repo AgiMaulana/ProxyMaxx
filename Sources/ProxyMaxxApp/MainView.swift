@@ -84,6 +84,9 @@ struct MainView: View {
         .sheet(isPresented: $model.showScriptingWindow) {
             ScriptingView(rules: model.ruleStore) { model.applyRules() }
         }
+        .sheet(isPresented: $model.showWebSocketWindow) {
+            WebSocketRulesView(rules: model.ruleStore) { model.applyRules() }
+        }
         .sheet(isPresented: $model.showBreakpointWindow) {
             BreakpointView(
                 rules: model.ruleStore,
@@ -532,6 +535,9 @@ struct MainView: View {
                 Section("toolbar.intercept.section") {
                     Button { model.showScriptingWindow = true } label: {
                         Label("common.scripting", systemImage: "curlybraces")
+                    }
+                    Button { model.showWebSocketWindow = true } label: {
+                        Label("common.websocketRules", systemImage: "arrow.left.arrow.right.circle")
                     }
                     Button { model.showBlockListWindow = true } label: {
                         Label("common.blockList", systemImage: "hand.raised")

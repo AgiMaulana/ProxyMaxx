@@ -440,6 +440,7 @@ final class AppModel: ObservableObject {
     @Published var showThrottlingWindow = false
     /// The Scripting window: JavaScript rules over matched requests and responses.
     @Published var showScriptingWindow = false
+    @Published var showWebSocketWindow = false
     /// The Breakpoint window: held exchanges and breakpoint rules.
     @Published var showBreakpointWindow = false
     /// Exchanges currently paused at a breakpoint rule.
@@ -719,6 +720,7 @@ final class AppModel: ObservableObject {
             engine.sslProxyingPolicy = ruleStore.effectivePolicy
             engine.mapLocalRules = ruleStore.effectiveMapLocalRules
             engine.scriptRules = ruleStore.effectiveScriptRules
+            engine.webSocketRules = ruleStore.effectiveWebSocketRules
             engine.breakpointRules = ruleStore.effectiveBreakpointRules
             engine.breakpoints.onChange = { [weak self] snapshots in
                 Task { @MainActor [weak self] in
@@ -812,6 +814,7 @@ final class AppModel: ObservableObject {
         engine?.dnsRules = ruleStore.effectiveDnsRules
         engine?.throttlingRules = ruleStore.effectiveThrottlingRules
         engine?.scriptRules = ruleStore.effectiveScriptRules
+        engine?.webSocketRules = ruleStore.effectiveWebSocketRules
         engine?.breakpointRules = ruleStore.effectiveBreakpointRules
     }
 
@@ -1969,6 +1972,11 @@ final class AppModel: ObservableObject {
                 ruleStore.addBreakpointRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, breakpointRule: rule)
             }
+            // A rule carried in `webSocketRule` belongs to the WebSocket rule list.
+            if let rule = message.webSocketRule, message.tool == "websocket" {
+                ruleStore.addWebSocketRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, webSocketRule: rule)
+            }
             // A rule carried in `mapRemoteRule` belongs to the Map Remote list.
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 ruleStore.addMapRemoteRule(rule)
@@ -2020,6 +2028,13 @@ final class AppModel: ObservableObject {
                 ruleStore.updateBreakpointRule(rule)
                 return CommandIPC.Result(id: message.id, ok: true, breakpointRule: rule)
             }
+            if let rule = message.webSocketRule, message.tool == "websocket" {
+                guard ruleStore.webSocketRules.contains(where: { $0.id == rule.id }) else {
+                    return fail("no rule with id \(rule.id.uuidString)")
+                }
+                ruleStore.updateWebSocketRule(rule)
+                return CommandIPC.Result(id: message.id, ok: true, webSocketRule: rule)
+            }
             if let rule = message.mapRemoteRule, message.tool == "map-remote" {
                 guard ruleStore.mapRemoteRules.contains(where: { $0.id == rule.id }) else {
                     return fail("no rule with id \(rule.id.uuidString)")
@@ -2070,6 +2085,12 @@ final class AppModel: ObservableObject {
                 let ids = Set(matchingBreakpointIndices(message).map { ruleStore.breakpointRules[$0].id })
                 guard !ids.isEmpty else { return fail("no rule matches the selector") }
                 ruleStore.removeBreakpointRules(ids: ids)
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
+            if message.tool == "websocket" {
+                let ids = Set(matchingWebSocketIndices(message).map { ruleStore.webSocketRules[$0].id })
+                guard !ids.isEmpty else { return fail("no rule matches the selector") }
+                ruleStore.removeWebSocketRules(ids: ids)
                 return CommandIPC.Result(id: message.id, ok: true)
             }
             if message.tool == "map-remote" {
@@ -2133,6 +2154,16 @@ final class AppModel: ObservableObject {
                     var rule = ruleStore.breakpointRules[index]
                     rule.isEnabled = enabled
                     ruleStore.updateBreakpointRule(rule)
+                }
+                return CommandIPC.Result(id: message.id, ok: true)
+            }
+            if message.tool == "websocket" {
+                let indices = matchingWebSocketIndices(message)
+                guard !indices.isEmpty else { return fail("no rule matches the selector") }
+                for index in indices {
+                    var rule = ruleStore.webSocketRules[index]
+                    rule.isEnabled = enabled
+                    ruleStore.updateWebSocketRule(rule)
                 }
                 return CommandIPC.Result(id: message.id, ok: true)
             }
@@ -2208,6 +2239,8 @@ final class AppModel: ObservableObject {
                 ruleStore.isScriptingEnabled = enabled
             case "breakpoint":
                 ruleStore.isBreakpointEnabled = enabled
+            case "websocket":
+                ruleStore.isWebSocketScriptingEnabled = enabled
             default:
                 return fail("this build has no tool named '\(tool)'")
             }
@@ -2298,6 +2331,13 @@ final class AppModel: ObservableObject {
                     id: message.id, ok: true,
                     breakpointRules: ruleStore.breakpointRules,
                     isBreakpointEnabled: ruleStore.isBreakpointEnabled
+                )
+            }
+            if message.tool == "websocket" {
+                return CommandIPC.Result(
+                    id: message.id, ok: true,
+                    webSocketRules: ruleStore.webSocketRules,
+                    isWebSocketScriptingEnabled: ruleStore.isWebSocketScriptingEnabled
                 )
             }
             if let list = blockList(message.tool) {
@@ -2402,6 +2442,17 @@ final class AppModel: ObservableObject {
     private func matchingBreakpointIndices(_ message: CommandIPC.Message) -> [Int] {
         ruleStore.breakpointRules.indices.filter { index in
             let rule = ruleStore.breakpointRules[index]
+            if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
+            if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
+            if let url = message.targetURL, rule.url.caseInsensitiveCompare(url) == .orderedSame { return true }
+            return false
+        }
+    }
+
+    /// The indices of the WebSocket rules a selector names, mirroring `matchingIndices`.
+    private func matchingWebSocketIndices(_ message: CommandIPC.Message) -> [Int] {
+        ruleStore.webSocketRules.indices.filter { index in
+            let rule = ruleStore.webSocketRules[index]
             if let targetID = message.targetID, let id = UUID(uuidString: targetID), rule.id == id { return true }
             if let name = message.targetName, rule.name.caseInsensitiveCompare(name) == .orderedSame { return true }
             if let url = message.targetURL, rule.url.caseInsensitiveCompare(url) == .orderedSame { return true }
