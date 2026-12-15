@@ -1869,6 +1869,9 @@ enum RulesCommand {
     /// or an inline body; `--input` remains the escape hatch for a complete JSON rule.
     private static func applyWebSocketFlags(_ arguments: Arguments, to rule: inout WebSocketRule) throws {
         if let name = arguments.value("name") { rule.name = name }
+        // `create` takes the pattern positionally; `update` has the id there, so it needs
+        // the flag to be able to change the URL at all.
+        if let url = arguments.value("url") { rule.url = url }
         if let method = arguments.value("method") { rule.method = MethodMatch(method) }
         if let match = arguments.value("match") {
             guard let style = URLMatchStyle(rawValue: match) else {
