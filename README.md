@@ -180,6 +180,48 @@ itself: a client-bound frame is masked and a server-bound one is not (RFC 6455 �
 Pushed frames are recorded on the flow marked *injected*, and HAR export keeps that
 marker, so an archive never claims the origin sent them.
 
+#### Stubbing frames with a rule
+
+A WebSocket rule runs JavaScript over the frames of any connection whose handshake matches
+it — the same URL patterns, methods and ordering as every other rule list, in **WebSocket
+Rules** (`⇧⌘W`). A rule picks a side (`both`, `client → server`, `server → client`) and an
+opcode (`text`, `binary`, or both), and the first matching rule wins. Rules are off until
+the list's master switch is on, and editing one only affects the next connection: a live
+socket keeps the rules it started with.
+
+```js
+// Runs once per message, with `frame` in scope.
+//   frame = { direction, opcode, isFinal, payload, payloadBase64, connectionID, flowID }
+if (frame.opcode !== "text") return {};             // forward unchanged
+if (frame.payload.startsWith("ping:")) return { forward: false };
+return { payload: frame.payload.toUpperCase() };
+```
+
+- Return nothing to forward the message unchanged.
+- `{ forward: false }` drops it and leaves the connection open.
+- `{ payload: "…" }` forwards the same opcode with that payload.
+- `{ send: { opcode: "text", payload: "…" } }` writes an extra frame first.
+
+Fragments are assembled into one logical message before the script sees them and are
+written back as a single frame; `payload` is the message as text (or `null` for binary, with
+`payloadBase64` alongside). Control frames (`ping`, `pong`, `close`) are never scripted.
+On a `permessage-deflate` connection a rewritten message is re-emitted compressed as DEFLATE
+stored blocks, so the peer's inflate window stays in step and context takeover keeps working.
+A script that throws, returns a key the contract does not name, or runs past 250 ms is
+reported in the session log and the frame is forwarded unchanged — a debugging tool must not
+silently eat traffic. Connections no rule matches never leave the verbatim relay, and a
+message over the 16 MB frame cap switches its connection back to verbatim for good.
+
+From a shell, the same list:
+
+```sh
+proxymaxx-cli rules websocket create 'chat.example.com/socket' \
+  --direction server --opcode text --script-file stub.js
+proxymaxx-cli rules websocket list
+proxymaxx-cli rules websocket disable            # the whole tool
+proxymaxx-cli websocket on                       # turn it back on
+```
+
 ### Local Override
 
 Answer a matched request from a local file or directory instead of the network. A file is

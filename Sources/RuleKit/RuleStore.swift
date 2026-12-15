@@ -51,6 +51,11 @@ public final class RuleStore: ObservableObject {
     @Published public var breakpointRules: [BreakpointRule] = []
     @Published public var isBreakpointEnabled: Bool = true
 
+    /// WebSocket rules: scripts over the frames of a connection whose handshake matched.
+    /// Off by default, like HTTP scripting: they run user code over live traffic.
+    @Published public var webSocketRules: [WebSocketRule] = []
+    @Published public var isWebSocketScriptingEnabled: Bool = false
+
     public let bundleStorageDirectory: URL
 
     /// Where the rules are saved on disk; `nil` keeps the store in memory only, which is
@@ -131,6 +136,8 @@ public final class RuleStore: ObservableObject {
         scriptRules = state.scriptRules
         isBreakpointEnabled = state.isBreakpointEnabled
         breakpointRules = state.breakpointRules
+        isWebSocketScriptingEnabled = state.isWebSocketScriptingEnabled
+        webSocketRules = state.webSocketRules
     }
 
     private func save() {
@@ -185,7 +192,9 @@ public final class RuleStore: ObservableObject {
             isScriptingEnabled: isScriptingEnabled,
             scriptRules: scriptRules,
             isBreakpointEnabled: isBreakpointEnabled,
-            breakpointRules: breakpointRules
+            breakpointRules: breakpointRules,
+            isWebSocketScriptingEnabled: isWebSocketScriptingEnabled,
+            webSocketRules: webSocketRules
         )
     }
 
@@ -608,6 +617,59 @@ public final class RuleStore: ObservableObject {
         let target = index + offset
         guard breakpointRules.indices.contains(target) else { return }
         breakpointRules.swapAt(index, target)
+    }
+
+    // MARK: - WebSocket
+
+    /// The frame rules the proxy should run right now, in evaluation order.
+    public var effectiveWebSocketRules: [WebSocketRule] {
+        isWebSocketScriptingEnabled ? webSocketRules : []
+    }
+
+    public func addWebSocketRule(_ rule: WebSocketRule) {
+        webSocketRules.append(rule)
+    }
+
+    public func updateWebSocketRule(_ rule: WebSocketRule) {
+        guard let index = webSocketRules.firstIndex(where: { $0.id == rule.id }) else { return }
+        webSocketRules[index] = rule
+    }
+
+    public func removeWebSocketRules(ids: Set<UUID>) {
+        webSocketRules.removeAll { ids.contains($0.id) }
+    }
+
+    public func clearWebSocketRules() {
+        webSocketRules.removeAll()
+    }
+
+    public func setWebSocketRule(id: UUID, enabled: Bool) {
+        guard let index = webSocketRules.firstIndex(where: { $0.id == id }) else { return }
+        webSocketRules[index].isEnabled = enabled
+    }
+
+    public func duplicateWebSocketRule(id: UUID) {
+        guard let index = webSocketRules.firstIndex(where: { $0.id == id }) else { return }
+        var copy = webSocketRules[index]
+        copy.id = UUID()
+        copy.name = copy.name.isEmpty ? "" : "\(copy.name) copy"
+        webSocketRules.insert(copy, at: index + 1)
+    }
+
+    public func moveWebSocketRules(from offsets: IndexSet, to destination: Int) {
+        let moved = offsets.sorted().map { webSocketRules[$0] }
+        var remaining = webSocketRules
+        for index in offsets.sorted(by: >) { remaining.remove(at: index) }
+        let insertAt = max(0, min(destination - offsets.filter { $0 < destination }.count, remaining.count))
+        remaining.insert(contentsOf: moved, at: insertAt)
+        webSocketRules = remaining
+    }
+
+    public func moveWebSocketRule(id: UUID, by offset: Int) {
+        guard let index = webSocketRules.firstIndex(where: { $0.id == id }) else { return }
+        let target = index + offset
+        guard webSocketRules.indices.contains(target) else { return }
+        webSocketRules.swapAt(index, target)
     }
 
     // MARK: - Protobuf

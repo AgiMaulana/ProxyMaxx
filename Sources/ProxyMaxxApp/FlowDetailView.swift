@@ -411,6 +411,16 @@ struct FlowDetailView: View {
                                 .font(.system(.caption2, design: .rounded).weight(.semibold))
                                 .foregroundStyle(.orange)
                         }
+                        if message.isDropped == true {
+                            Text("inspector.wsDropped")
+                                .font(.system(.caption2, design: .rounded).weight(.semibold))
+                                .foregroundStyle(.red)
+                        }
+                        if let scriptedBy = message.scriptedBy {
+                            Text(L10n.format("inspector.wsScriptedBy", scriptedBy))
+                                .font(.system(.caption2, design: .rounded).weight(.semibold))
+                                .foregroundStyle(.purple)
+                        }
                     }
                 }
             }

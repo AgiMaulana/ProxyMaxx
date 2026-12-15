@@ -180,7 +180,8 @@ enum ServeCommand {
         note(
             "rules: \(engine.mapLocalRules.count) map local, \(engine.mapRemoteRules.count) map remote, "
             + "\(engine.inletRules.count) reverse proxy, \(engine.scriptRules.count) scripting, "
-            + "\(engine.breakpointRules.count) breakpoint from \(rulesFile.path) (watching for changes)"
+            + "\(engine.breakpointRules.count) breakpoint, \(engine.webSocketRules.count) websocket "
+            + "from \(rulesFile.path) (watching for changes)"
         )
         note("session log: \(sessionLog.url.path) (read it with `proxymaxx-cli flows`)")
         note("set http_proxy/https_proxy (or a device) to 127.0.0.1:\(boundPort); SIGINT stops")
@@ -196,7 +197,8 @@ enum ServeCommand {
                     note(
                         "rules reloaded: \(fresh.mapLocalRules.count) map local, "
                         + "\(fresh.mapRemoteRules.count) map remote, \(fresh.inletRules.count) reverse proxy, "
-                        + "\(fresh.scriptRules.count) scripting, \(fresh.breakpointRules.count) breakpoint"
+                        + "\(fresh.scriptRules.count) scripting, \(fresh.breakpointRules.count) breakpoint, "
+                        + "\(fresh.webSocketRules.count) websocket"
                     )
                 }
                 lastModified = modified(at: rulesFile)
@@ -243,6 +245,7 @@ enum ServeCommand {
         engine.inletRules = file.isInletEnabled ? file.inletRules : []
         engine.dnsRules = file.isDnsSpoofingEnabled ? file.dnsRules : []
         engine.scriptRules = file.isScriptingEnabled ? file.scriptRules : []
+        engine.webSocketRules = file.isWebSocketScriptingEnabled ? file.webSocketRules : []
         engine.breakpointRules = file.isBreakpointEnabled ? file.breakpointRules : []
     }
 

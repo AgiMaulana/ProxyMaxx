@@ -110,6 +110,28 @@ public enum ContentDecoding {
         return inflateRaw(data, expectedSize: 0)
     }
 
+    /// Inflate one `permessage-deflate` message payload (RFC 7692).
+    ///
+    /// A sender compresses with `Z_SYNC_FLUSH` and strips the trailing `00 00 FF FF`
+    /// marker, so it is put back before inflating. A stream that ends with its final
+    /// block simply ignores the extra bytes. Returns nil when the payload is not a
+    /// DEFLATE stream this build can read, leaving the caller to forward it untouched.
+    public static func inflatePermessageDeflate(_ payload: Data) -> Data? {
+        guard !payload.isEmpty else { return Data() }
+        let tail: [UInt8] = [0x00, 0x00, 0xFF, 0xFF]
+        // RFC 7692 strips the sync-flush tail from the wire and the receiver puts it back.
+        // The decoded stream still has no final block — a permessage-deflate message ends
+        // at a flush boundary so the window survives into the next message — and the
+        // decoder refuses a stream that stops mid-block, so one empty final block closes
+        // it. Bytes after that block are ignored, so a sender that did write BFINAL is
+        // unaffected.
+        let terminator: [UInt8] = [0x01, 0x00, 0x00, 0xFF, 0xFF]
+        let bytes = [UInt8](payload)
+        let endsWithSyncFlush = bytes.count >= 4 && Array(bytes.suffix(4)) == tail
+        let stream = endsWithSyncFlush ? payload : payload + Data(tail)
+        return inflateRaw(stream + Data(terminator), expectedSize: 0)
+    }
+
     private static func afterZeroTerminated(_ bytes: [UInt8], from index: Int) -> Int {
         var cursor = index
         while cursor < bytes.count, bytes[cursor] != 0 { cursor += 1 }

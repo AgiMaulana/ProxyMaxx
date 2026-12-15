@@ -273,6 +273,16 @@ enum Help {
                            (a server push), `client` toward the origin; the relay masks
                            per direction and records the frame as injected. Requires a
                            running engine; `ws list` names the connections.
+      proxymaxx-cli rules websocket list | get <id> | create <url> | update <id>
+                                     | delete <id> | enable [<id>] | disable [<id>]
+                           Run JavaScript over the frames of a connection whose handshake
+                           matched. Fields: --script-file PATH|- or --script BODY,
+                           --direction both|client|server, --opcode text|binary, plus
+                           --name --method --match --include-subpaths --enabled. The script
+                           sees `frame` and returns nothing to forward unchanged,
+                           {forward:false} to drop, {payload:"…"} to rewrite, or
+                           {send:{opcode,payload}} to write a synthetic frame. Control
+                           frames are never scripted. `disable` with no id flips the tool.
       proxymaxx-cli rules ssl-proxying list | create --list include|exclude --pattern P
                                     | delete --list include|exclude --pattern P
                                     | enable | disable
@@ -809,6 +819,47 @@ enum BreakpointJSON {
         if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
         if let req = object["break_on_request"] as? Bool { rule.breakOnRequest = req }
         if let resp = object["break_on_response"] as? Bool { rule.breakOnResponse = resp }
+    }
+}
+
+/// The flat JSON object `rules websocket` reads and writes.
+enum WebSocketRuleJSON {
+    static func object(_ rule: WebSocketRule) -> [String: Any] {
+        [
+            "id": rule.id.uuidString,
+            "name": rule.name,
+            "enabled": rule.isEnabled,
+            "method": rule.method.displayName,
+            "url": rule.url,
+            "match": rule.matchStyle.rawValue,
+            "include_subpaths": rule.includePath,
+            "direction": rule.direction.rawValue,
+            "opcode": rule.opcode,
+            "script": rule.script,
+        ]
+    }
+
+    static func apply(_ object: [String: Any], to rule: inout WebSocketRule) throws {
+        if let name = object["name"] as? String { rule.name = name }
+        if let enabled = object["enabled"] as? Bool { rule.isEnabled = enabled }
+        if let method = object["method"] as? String { rule.method = MethodMatch(method) }
+        if let url = object["url"] as? String { rule.url = url }
+        if let match = object["match"] as? String {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be one of contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let include = object["include_subpaths"] as? Bool { rule.includePath = include }
+        if let direction = object["direction"] as? String {
+            guard let parsed = WebSocketDirectionFilter(rawValue: direction)
+                ?? WebSocketDirectionFilter(direction: direction) else {
+                throw CLIError("direction must be both, client or server")
+            }
+            rule.direction = parsed
+        }
+        if let opcode = object["opcode"] as? String { rule.opcode = opcode }
+        if let script = object["script"] as? String { rule.script = script }
     }
 }
 

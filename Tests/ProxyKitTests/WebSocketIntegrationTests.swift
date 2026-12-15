@@ -306,9 +306,18 @@ private final class WebSocketOriginHandler: ChannelInboundHandler {
     private func echo(_ bytes: Data, context: ChannelHandlerContext) {
         var input = context.channel.allocator.buffer(capacity: bytes.count)
         input.writeBytes(bytes)
-        for frame in parser.consume(input) where frame.opcode == 0x1 || frame.opcode == 0x2 {
+        for frame in parser.consume(input) {
+            // A ping is answered with a pong so a test can prove a control frame crossed
+            // the proxy; data frames are echoed verbatim.
+            let reply: UInt8?
+            switch frame.opcode {
+            case 0x1, 0x2: reply = frame.opcode
+            case 0x9: reply = 0xA
+            default: reply = nil
+            }
+            guard let reply else { continue }
             var output = context.channel.allocator.buffer(capacity: frame.payload.count + 4)
-            appendFrame(opcode: frame.opcode, payload: frame.payload, to: &output)
+            appendFrame(opcode: reply, payload: frame.payload, to: &output)
             context.writeAndFlush(wrapOutboundOut(output), promise: nil)
         }
     }
@@ -383,6 +392,20 @@ final class WebSocketTestClient {
         try write(clientFrame(opcode: 0x1, payload: Array(message.utf8)))
     }
 
+    /// Send one frame with an explicit opcode and FIN bit, so a test can split a message
+    /// into fragments the way a browser does.
+    func sendFrame(opcode: UInt8, payload: [UInt8], isFinal: Bool = true) throws {
+        try write(clientFrame(opcode: opcode, payload: payload, isFinal: isFinal))
+    }
+
+    func sendPing(_ payload: String) throws {
+        try sendFrame(opcode: 0x9, payload: Array(payload.utf8))
+    }
+
+    func sendClose() throws {
+        try sendFrame(opcode: 0x8, payload: [])
+    }
+
     func receiveFrame() throws -> (opcode: UInt8, payload: Data) {
         let header = try inbox.readBytes(count: 2)
         let opcode = header[header.startIndex] & 0x0F
@@ -412,8 +435,8 @@ final class WebSocketTestClient {
         try channel.writeAndFlush(buffer).wait()
     }
 
-    private func clientFrame(opcode: UInt8, payload: [UInt8]) -> [UInt8] {
-        var bytes: [UInt8] = [0x80 | opcode, 0x80 | UInt8(payload.count)]
+    private func clientFrame(opcode: UInt8, payload: [UInt8], isFinal: Bool = true) -> [UInt8] {
+        var bytes: [UInt8] = [(isFinal ? 0x80 : 0x00) | opcode, 0x80 | UInt8(payload.count)]
         let key: [UInt8] = [0x37, 0xFA, 0x21, 0x3D]
         bytes.append(contentsOf: key)
         bytes.append(contentsOf: payload.enumerated().map { $0.element ^ key[$0.offset % 4] })

@@ -14,7 +14,7 @@ enum RulesCommand {
     static let supportedTools = [
         "map-local", "map-remote", "ssl-proxying", "block-list", "allow-list",
         "protobuf", "reverse-proxy", "dns-spoofing", "throttling", "scripting",
-        "breakpoint",
+        "breakpoint", "websocket",
     ]
     /// Every tool the shipped CLI names, so an agent gets the same vocabulary here and a
     /// precise "not in this build" instead of "unknown command" for the rest.
@@ -48,7 +48,7 @@ enum RulesCommand {
                 tool: tool,
                 action: action,
                 code: "unsupported",
-                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy, dns-spoofing, throttling, scripting and ssl-proxying are implemented."
+                message: "This build has no \(tool) tool yet; only map-local, map-remote, block-list, allow-list, protobuf, reverse-proxy, dns-spoofing, throttling, scripting, breakpoint, websocket and ssl-proxying are implemented."
             )
         }
         switch tool {
@@ -59,6 +59,7 @@ enum RulesCommand {
         case "dns-spoofing": try await dnsSpoofing(action: action, arguments: rest)
         case "scripting": try await scripting(action: action, arguments: rest)
         case "breakpoint": try await breakpoint(action: action, arguments: rest)
+        case "websocket": try await webSocket(action: action, arguments: rest)
         case "throttling": try await throttling(action: action, arguments: rest)
         case "block-list": try await blockList(tool: tool, list: .block, action: action, arguments: rest)
         case "allow-list": try await blockList(tool: tool, list: .allow, action: action, arguments: rest)
@@ -1702,6 +1703,193 @@ enum RulesCommand {
         }
     }
 
+    // MARK: - WebSocket
+
+    /// `websocket on|off` — the frame rules' master switch, from its own command.
+    static func setWebSocketToolSwitch(enabled: Bool, arguments: Arguments) async throws {
+        try await setToolSwitch(fileTool: "websocket", enabled: enabled, arguments: arguments)
+        RulesEnvelope.emit(tool: "websocket", action: enabled ? "enable" : "disable", data: ["enabled": enabled])
+    }
+
+    private static func webSocket(action: String, arguments: Arguments) async throws {
+        switch action {
+        case "list": try await listWebSocket(arguments)
+        case "get": try await getWebSocket(arguments)
+        case "create": try await createWebSocket(arguments)
+        case "update": try await updateWebSocket(arguments)
+        case "delete": try await deleteWebSocket(arguments)
+        case "enable": try await setWebSocketEnabled(arguments, enabled: true)
+        case "disable": try await setWebSocketEnabled(arguments, enabled: false)
+        default:
+            throw CLIError("websocket has no '\(action)' action", hint: "list|get|create|update|delete|enable|disable")
+        }
+    }
+
+    private static func webSocketSnapshot(_ arguments: Arguments) async throws -> (rules: [WebSocketRule], enabled: Bool) {
+        guard RuleCommand.appOwned(for: arguments) else {
+            let file = try RuleCommand.loadRulesFile(RuleCommand.resolveRulesFile(arguments))
+            return (file.webSocketRules, file.isWebSocketScriptingEnabled)
+        }
+        guard let result = try await RuleCommand.deliver(.listBundles, tool: "websocket"),
+              let rules = result.webSocketRules else {
+            throw CLIError("the GUI app did not return its live WebSocket rules")
+        }
+        return (rules, result.isWebSocketScriptingEnabled ?? true)
+    }
+
+    private static func listWebSocket(_ arguments: Arguments) async throws {
+        let snapshot = try await webSocketSnapshot(arguments)
+        var rules = snapshot.rules
+        if let only = try boolValue(arguments, "enabled") {
+            rules = rules.filter { $0.isEnabled == only }
+        }
+        RulesEnvelope.emit(
+            tool: "websocket",
+            action: "list",
+            data: ["enabled": snapshot.enabled, "rules": rules.map(WebSocketRuleJSON.object)]
+        )
+    }
+
+    private static func getWebSocket(_ arguments: Arguments) async throws {
+        let snapshot = try await webSocketSnapshot(arguments)
+        guard let id = idArgument(arguments),
+              let rule = snapshot.rules.first(where: { $0.id == id })
+        else {
+            RulesEnvelope.fail(tool: "websocket", action: "get", code: "not_found", message: "no rule with that id")
+        }
+        RulesEnvelope.emit(tool: "websocket", action: "get", data: WebSocketRuleJSON.object(rule))
+    }
+
+    private static func createWebSocket(_ arguments: Arguments) async throws {
+        var rule = WebSocketRule()
+        if let input = arguments.value("input") {
+            try WebSocketRuleJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        if let url = arguments.positional.first { rule.url = url }
+        try applyWebSocketFlags(arguments, to: &rule)
+
+        guard !rule.url.trimmingCharacters(in: .whitespaces).isEmpty else {
+            RulesEnvelope.fail(
+                tool: "websocket", action: "create", code: "invalid_input",
+                message: "create needs a URL, e.g. `rules websocket create 'chat.example.com/socket' --script-file stub.js`"
+            )
+        }
+        guard rule.isActionable else {
+            RulesEnvelope.fail(
+                tool: "websocket", action: "create", code: "invalid_input",
+                message: "create needs --script, --script-file or --input carrying the JavaScript that runs per message"
+            )
+        }
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.add, webSocketRule: rule, tool: "websocket")?.webSocketRule ?? rule
+        } else {
+            let path = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(path)
+            file.webSocketRules.append(rule)
+            file.isWebSocketScriptingEnabled = true
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "websocket", action: "create", data: WebSocketRuleJSON.object(rule))
+    }
+
+    private static func updateWebSocket(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "websocket", action: "update", code: "invalid_input", message: "update needs a rule id")
+        }
+        let path = RuleCommand.resolveRulesFile(arguments)
+        let snapshot = try await webSocketSnapshot(arguments)
+        guard var rule = snapshot.rules.first(where: { $0.id == id }) else {
+            RulesEnvelope.fail(tool: "websocket", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+        }
+        if let input = arguments.value("input") {
+            try WebSocketRuleJSON.apply(try readJSONObject(at: input), to: &rule)
+        }
+        try applyWebSocketFlags(arguments, to: &rule)
+
+        if RuleCommand.appOwned(for: arguments) {
+            rule = try await RuleCommand.deliver(.update, webSocketRule: rule, tool: "websocket")?.webSocketRule ?? rule
+        } else {
+            var file = try RuleCommand.loadRulesFile(path)
+            guard let index = file.webSocketRules.firstIndex(where: { $0.id == id }) else {
+                RulesEnvelope.fail(tool: "websocket", action: "update", code: "not_found", message: "no rule with id \(id.uuidString)")
+            }
+            file.webSocketRules[index] = rule
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "websocket", action: "update", data: WebSocketRuleJSON.object(rule))
+    }
+
+    private static func deleteWebSocket(_ arguments: Arguments) async throws {
+        guard let id = idArgument(arguments) else {
+            RulesEnvelope.fail(tool: "websocket", action: "delete", code: "invalid_input", message: "delete needs a rule id")
+        }
+        if RuleCommand.appOwned(for: arguments) {
+            _ = try await RuleCommand.deliver(
+                .remove, target: RuleCommand.Selector(id: id, name: nil, url: nil), tool: "websocket"
+            )
+        } else {
+            let path = RuleCommand.resolveRulesFile(arguments)
+            var file = try RuleCommand.loadRulesFile(path)
+            file.webSocketRules.removeAll { $0.id == id }
+            try file.write(to: path)
+        }
+        RulesEnvelope.emit(tool: "websocket", action: "delete", data: ["id": id.uuidString])
+    }
+
+    /// With an id, flip one rule; without one, flip the tool's master switch.
+    private static func setWebSocketEnabled(_ arguments: Arguments, enabled: Bool) async throws {
+        if let id = idArgument(arguments) {
+            if RuleCommand.appOwned(for: arguments) {
+                _ = try await RuleCommand.deliver(
+                    enabled ? .enable : .disable,
+                    target: RuleCommand.Selector(id: id, name: nil, url: nil),
+                    tool: "websocket"
+                )
+            } else {
+                let path = RuleCommand.resolveRulesFile(arguments)
+                var file = try RuleCommand.loadRulesFile(path)
+                guard let index = file.webSocketRules.firstIndex(where: { $0.id == id }) else {
+                    RulesEnvelope.fail(
+                        tool: "websocket", action: enabled ? "enable" : "disable",
+                        code: "not_found", message: "no rule with id \(id.uuidString)"
+                    )
+                }
+                file.webSocketRules[index].isEnabled = enabled
+                try file.write(to: path)
+            }
+            RulesEnvelope.emit(tool: "websocket", action: enabled ? "enable" : "disable", data: ["id": id.uuidString, "enabled": enabled])
+            return
+        }
+        try await setToolSwitch(fileTool: "websocket", enabled: enabled, arguments: arguments)
+        RulesEnvelope.emit(tool: "websocket", action: enabled ? "enable" : "disable", data: ["enabled": enabled])
+    }
+
+    /// Apply the flags shared by `create` and `update`. The script travels as a file path
+    /// or an inline body; `--input` remains the escape hatch for a complete JSON rule.
+    private static func applyWebSocketFlags(_ arguments: Arguments, to rule: inout WebSocketRule) throws {
+        if let name = arguments.value("name") { rule.name = name }
+        if let method = arguments.value("method") { rule.method = MethodMatch(method) }
+        if let match = arguments.value("match") {
+            guard let style = URLMatchStyle(rawValue: match) else {
+                throw CLIError("match must be contains|wildcard|regex|exact")
+            }
+            rule.matchStyle = style
+        }
+        if let enabled = try boolValue(arguments, "enabled") { rule.isEnabled = enabled }
+        if let include = try boolValue(arguments, "include-subpaths") { rule.includePath = include }
+        if let direction = arguments.value("direction") {
+            guard let parsed = WebSocketDirectionFilter(rawValue: direction)
+                ?? WebSocketDirectionFilter(direction: direction) else {
+                throw CLIError("--direction must be both, client or server")
+            }
+            rule.direction = parsed
+        }
+        if let opcode = arguments.value("opcode") { rule.opcode = opcode.lowercased() }
+        if let path = arguments.value("script-file") { rule.script = try scriptText(at: path) }
+        if let inline = arguments.value("script") { rule.script = inline }
+    }
+
     // MARK: - SSL Proxying
 
     private static func sslProxying(action: String, arguments: Arguments) async throws {        switch action {
@@ -1776,6 +1964,7 @@ enum RulesCommand {
             case "dns-spoofing": file.isDnsSpoofingEnabled = enabled
             case "scripting": file.isScriptingEnabled = enabled
             case "breakpoint": file.isBreakpointEnabled = enabled
+            case "websocket": file.isWebSocketScriptingEnabled = enabled
             case "throttling": file.isThrottlingEnabled = enabled
             default: file.isSSLProxyingEnabled = enabled
             }

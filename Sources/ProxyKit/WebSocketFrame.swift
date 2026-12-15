@@ -6,6 +6,8 @@ struct WebSocketFrame: Sendable {
     let isFinal: Bool
     let opcode: UInt8
     let payload: Data
+    /// RSV1: a `permessage-deflate` connection marks a compressed message's first frame.
+    var isCompressed: Bool = false
 
     /// The name the inspector, the CLI and the rules share for an opcode.
     static func name(forOpcode opcode: UInt8) -> String {
@@ -48,10 +50,12 @@ struct WebSocketFrame: Sendable {
         payload: Data,
         masked: Bool,
         isFinal: Bool = true,
+        isCompressed: Bool = false,
         maskKey: [UInt8]? = nil
     ) -> ByteBuffer {
         var buffer = ByteBufferAllocator().buffer(capacity: payload.count + 14)
-        buffer.writeInteger(UInt8((isFinal ? 0x80 : 0x00) | (opcode & 0x0F)))
+        let rsv1: UInt8 = isCompressed ? 0x40 : 0x00
+        buffer.writeInteger(rsv1 | (isFinal ? 0x80 : 0x00) | (opcode & 0x0F))
 
         let maskBit: UInt8 = masked ? 0x80 : 0
         switch payload.count {
@@ -88,6 +92,46 @@ struct WebSocketFrame: Sendable {
     }
 }
 
+/// Rewrites a message on a `permessage-deflate` connection without a compressor.
+///
+/// A rewritten message has to stay compressed: if it were sent uncompressed, the peer's
+/// inflate window would miss the bytes the original compressed message put there and the
+/// next compressed message on a context-takeover connection would not decode. DEFLATE's
+/// stored block type reproduces any bytes verbatim inside the compressed stream, so the
+/// window advances by exactly the plaintext, which is all the peer needs.
+enum WebSocketCompression {
+    /// DEFLATE a payload into non-final stored blocks.
+    ///
+    /// The `00 00 FF FF` tail of the sync-flush marker is *not* written: RFC 7692 strips
+    /// it from the wire payload, and the receiver puts it back before inflating.
+    static func storedBlocks(_ payload: Data) -> Data {
+        let bytes = [UInt8](payload)
+        var output = Data()
+        output.reserveCapacity(bytes.count + (bytes.count / 65_535 + 1) * 5 + 1)
+        var offset = 0
+        while offset < bytes.count {
+            let count = min(65_535, bytes.count - offset)
+            // BFINAL stays 0: a permessage-deflate stream ends at a sync-flush marker,
+            // never at a final block.
+            output.append(0x00)
+            let length = UInt16(count)
+            output.append(UInt8(length & 0xFF))
+            output.append(UInt8(length >> 8))
+            let complement = ~length
+            output.append(UInt8(complement & 0xFF))
+            output.append(UInt8(complement >> 8))
+            output.append(contentsOf: bytes[offset..<(offset + count)])
+            offset += count
+        }
+        // A permessage-deflate payload ends on the header byte of the empty stored block
+        // a sync flush leaves behind. The peer appends LEN/NLEN (`00 00 FF FF`), gets a
+        // complete block, and ends the message with its inflate window exactly one
+        // plaintext further along — which is what keeps context takeover alive.
+        output.append(0x00)
+        return output
+    }
+}
+
 /// Incrementally splits a byte stream into WebSocket frames.
 ///
 /// This observes a copy of the bytes the relay already forwarded, so a frame the
@@ -116,12 +160,26 @@ struct WebSocketFrameParser {
         return frames
     }
 
+    /// True once a frame over the cap stopped capture for this direction. An observer
+    /// ignores it; the inspecting relay hands the connection back to a verbatim pipe.
+    var isDisabled: Bool { disabled }
+
+    /// Bytes the parser is still holding because it stopped at an oversized frame.
+    /// Whoever hands those back to an unscripted path must call this exactly once.
+    mutating func drainBuffered() -> [UInt8] {
+        let bytes = Array(buffer[readIndex...])
+        buffer.removeAll(keepingCapacity: false)
+        readIndex = 0
+        return bytes
+    }
+
     private mutating func nextFrame() -> WebSocketFrame? {
         guard buffer.count - readIndex >= 2 else { return nil }
 
         let firstByte = buffer[readIndex]
         let secondByte = buffer[readIndex + 1]
         let isFinal = firstByte & 0x80 != 0
+        let isCompressed = firstByte & 0x40 != 0
         let opcode = firstByte & 0x0F
         let isMasked = secondByte & 0x80 != 0
         var payloadLength = Int(secondByte & 0x7F)
@@ -173,12 +231,18 @@ struct WebSocketFrameParser {
         }
 
         readIndex = headerEnd + payloadLength
-        return WebSocketFrame(isFinal: isFinal, opcode: opcode, payload: payload)
+        return WebSocketFrame(
+            isFinal: isFinal,
+            opcode: opcode,
+            payload: payload,
+            isCompressed: isCompressed
+        )
     }
 
+    /// Stop capture at the frame that broke the cap, keeping its bytes. Dropping them
+    /// would tear a hole in a connection that must keep working, so the inspecting relay
+    /// takes them back and forwards the rest of the connection unscripted.
     private mutating func disableCapture() {
         disabled = true
-        buffer.removeAll(keepingCapacity: false)
-        readIndex = 0
     }
 }
